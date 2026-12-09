@@ -1,0 +1,37 @@
+.vscode/**
+.vscode-test/**
+src/**
+.gitignore
+.eslintrc.json
+eslint.config.mjs
+**/*.map
+**/*.ts
+tsconfig.json
+tsconfig.test.json
+out-test/**
+node_modules/**
+*.vsix
+.devcontainer/**
+.github/**
+.claude/**
+**/.DS_Store
+PROJECT_SUMMARY.md
+PROJECT_AUDIT.html
+INSTALLATION_TESTING.md
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# Mission Barisal additions — runtime data & local artifacts never ship
+.zombiecoder/**
+.missionbarisal/**
+scripts/**
+*.zip
+*.log*.txt*.md
+!README.md
+!LICENSE
+# Shipped Vampire/Zombie agent definitions must be packaged: they are
+# copied into the workspace (.zombiecoder/agent/) on first run.
+!agents/**
+# Test artifacts must never ship in the extension package
+test-proj-*/**
