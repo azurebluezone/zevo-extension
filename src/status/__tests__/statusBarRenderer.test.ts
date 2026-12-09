@@ -51,6 +51,15 @@ describe('extractHost', () => {
     assert.equal(extractHost('not a url'), 'not a url');
     assert.equal(extractHost(''), '');
   });
+
+  // Phase 4: written 2026-12-09 as text; NOT RUN on the Muse machine.
+  test('never surfaces userinfo or query credentials', () => {
+    assert.equal(
+      extractHost('https://user:pass@api.example.com:8443/v1?api_key=abc'),
+      'api.example.com:8443'
+    );
+    assert.equal(extractHost('https://user:pass@'), 'https://***@');
+  });
 });
 
 describe('stripPort', () => {

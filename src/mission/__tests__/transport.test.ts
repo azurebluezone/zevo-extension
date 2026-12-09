@@ -15,6 +15,12 @@ describe('parseServerUrl', () => {
             assert.equal(parseServerUrl(value).baseUrl, '', value);
         }
     });
+
+    // Phase 4: written 2026-12-09 as text; NOT RUN on the Muse machine.
+    test('rejects URLs with embedded userinfo', () => {
+        assert.equal(parseServerUrl('https://user:pass@api.example.test').baseUrl, '');
+        assert.equal(parseServerUrl('https://user@api.example.test/v1').baseUrl, '');
+    });
 });
 
 describe('buildTransportChain', () => {

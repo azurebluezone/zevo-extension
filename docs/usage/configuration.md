@@ -16,7 +16,7 @@ No default server, alternate URL, local socket probe, or Ollama fallback is used
 
 | Setting | Default | Description |
 |---|---:|---|
-| `defaultMaxTokens` | `262144` | Fallback context window when the server reports none. |
+| `defaultMaxTokens` | `32768` | Fallback context window when the server reports none. |
 | `defaultMaxOutputTokens` | `4096` | Default maximum output tokens. |
 | `modelContextWindows` | `{}` | Per-model context-window overrides; supports `*` wildcard matching. |
 | `enableImageInput` | `true` | Forward image parts for supported models. |

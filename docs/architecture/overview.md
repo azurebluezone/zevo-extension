@@ -1,6 +1,6 @@
 # Architecture overview
 
-The ZombieCoder extension registers a VS Code language-model provider. Model listing, chat, model metadata probes, and optional MCP requests use only the user-configured `zombiecoder.mission-barisal.serverUrl` endpoint. Mission Barisal may be deployed as the OpenAI-compatible backend, but the extension retains the product identity and owns local project context, persona, sanitation, memory and response validation.
+The ZombieCoder extension registers a VS Code language-model provider. Model listing, chat, model metadata probes, and optional MCP requests use only the user-configured `zombiecoder.mission-barisal.serverUrl` endpoint. Mission Barisal may be deployed as the OpenAI-compatible backend, but the extension retains the product identity and owns local project context, persona, sanitation, memory and advisory log-only response checks (response text is never buffered, withheld, or rewritten).
 
 ```text
 VS Code / Copilot Chat

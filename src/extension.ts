@@ -19,6 +19,7 @@ import {
   serverOriginOf,
   setServerHostConfirmedHandler,
 } from './provider/configService';
+import { redactUrlsInText } from './provider/configValidation';
 
 /**
  * Extension activation. Async so we can pull the API key + custom headers
@@ -32,15 +33,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // command below and expires after 30 minutes. Persona core identity
   // is logged once here and once per chat request.
   resetAgentPhase();
-  setAgentPhaseLogHook((message) => console.log(`ZombieCoder: ${message}`));
-  console.log(
+  // One output channel for activation + provider logs (the provider takes
+  // ownership and registers it for disposal). No console.* anywhere: the
+  // Output panel is where users are told to look.
+  const outputChannel = vscode.window.createOutputChannel('ZombieCoder');
+  const log = (message: string): void => outputChannel.appendLine(message);
+  setAgentPhaseLogHook((message) => log(`ZombieCoder: ${message}`));
+  log(
     `ZombieCoder: [agent-phase] phase=plan persona-core v${PERSONA_CORE_VERSION} sha256:${personaCoreHash()}`
   );
   // Host trust must be wired before the provider is constructed: its
   // constructor loads config and syncs MCP tools, and neither may touch a
   // workspace-supplied server host the user has not confirmed.
   initServerHostTrust(context.globalState);
-  const provider = new GatewayProvider(context);
+  const provider = new GatewayProvider(context, outputChannel);
   // Secret load includes the legacy plain-text migration. A failure there
   // must not kill activation (no provider, commands, or status bar) — log
   // it, warn once, and continue; requests simply run without the stored
@@ -48,8 +54,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   try {
     await provider.loadSecrets();
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(`ZombieCoder: failed to load stored secrets: ${message}`);
+    const message = redactUrlsInText(error instanceof Error ? error.message : String(error));
+    log(`ZombieCoder: failed to load stored secrets: ${message}`);
     void vscode.window.showWarningMessage(
       `ZombieCoder: Failed to load stored secrets (${message}). Continuing without them; use 'ZombieCoder: Configure Server' to re-enter the API key.`
     );
@@ -167,8 +173,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     try {
       await provider.loadSecrets();
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error(`ZombieCoder: failed to reload secrets after host confirmation: ${message}`);
+      const message = redactUrlsInText(error instanceof Error ? error.message : String(error));
+      log(`ZombieCoder: failed to reload secrets after host confirmation: ${message}`);
       void vscode.window.showWarningMessage(
         `ZombieCoder: Host confirmed, but reloading stored secrets failed (${message}).`
       );
@@ -194,7 +200,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   ensureAgentFiles(
     context.extensionPath,
     vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
-    (message) => console.log(`ZombieCoder: ${message}`)
+    (message) => log(`ZombieCoder: ${message}`)
   );
 
   // Explicit phase switch — the only door into build (Zombie). The

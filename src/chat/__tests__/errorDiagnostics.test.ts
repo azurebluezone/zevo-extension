@@ -56,6 +56,17 @@ describe('diagnoseModelFetchError', () => {
     const result = diagnoseModelFetchError('weird unrecognised error');
     assert.equal(result, 'weird unrecognised error');
   });
+
+  // Phase 4: written 2026-12-09 as text; NOT RUN on the Muse machine.
+  test('redacts userinfo/query credentials from the echoed URL', () => {
+    const result = diagnoseModelFetchError(
+      'Failed to fetch models from https://user:pass@host.example.test/v1/models?api_key=abc: 404 Not Found'
+    );
+    assert.ok(!result.includes('pass'));
+    assert.ok(!result.includes('abc'));
+    assert.ok(result.includes('https://***@host.example.test/v1/models?api_key=***'));
+    assert.ok(result.toLowerCase().includes('remove'));
+  });
 });
 
 describe('describeFetchError', () => {
@@ -80,5 +91,14 @@ describe('describeFetchError', () => {
 
   test('stringifies non-Error inputs', () => {
     assert.equal(describeFetchError('just a string'), 'just a string');
+  });
+
+  // Phase 4: written 2026-12-09 as text; NOT RUN on the Muse machine.
+  test('redacts credentials in URLs echoed by fetch errors', () => {
+    const err = new Error('fetch failed for https://user:pass@host.example.test/?key=abc');
+    const result = describeFetchError(err);
+    assert.ok(!result.includes('pass'));
+    assert.ok(!result.includes('abc'));
+    assert.ok(result.includes('https://***@host.example.test/?key=***'));
   });
 });

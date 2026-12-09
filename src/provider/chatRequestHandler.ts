@@ -19,10 +19,16 @@ import {
   buildInputText,
   calculateMaxInputTokens,
   calculateSafeMaxOutputTokens,
+  estimateMessageTokens,
   estimateTextTokens,
   truncateMessagesToFit,
 } from '../chat/tokenBudget';
 import { contentForLog, tryRepairJson } from '../chat/jsonRepair';
+import {
+  selectToolsByScore,
+  shouldDisableToolsForModel,
+  tokenizeToolSelectionPrompt,
+} from '../chat/toolSelection';
 import { fillMissingRequiredProperties } from '../chat/toolSchema';
 import {
   StreamChunk,
@@ -63,23 +69,6 @@ const CORE_TOOL_PATTERNS: RegExp[] = [
   /mission/i, /agent/i, /mcp/i, /memory/i, /ssot/i, /web/i,
   /browser/i, /directory/i, /list/i,
 ];
-
-/** Common English words that carry no tool-selection signal. */
-const TOOL_SELECTION_STOPWORDS = new Set([
-  'a', 'an', 'the', 'of', 'to', 'in', 'on', 'for', 'with', 'and', 'or', 'but',
-  'is', 'are', 'was', 'were', 'be', 'been', 'being', 'i', 'you', 'we', 'they',
-  'he', 'she', 'it', 'this', 'that', 'these', 'those', 'my', 'your', 'our',
-  'their', 'me', 'us', 'him', 'her', 'them', 'can', 'could', 'will', 'would',
-  'should', 'shall', 'may', 'might', 'must', 'do', 'does', 'did', 'have',
-  'has', 'had', 'please', 'help', 'need', 'want', 'get', 'make', 'let',
-  'show', 'tell', 'find', 'check', 'see', 'use', 'using', 'used', 'via', 'by',
-  'am', 'not', 'no', 'yes', 'ok', 'okay', 'please', 'thanks', 'thank', 'hi', 'hello',
-  'আমাদের', 'এখানে', 'এটা', 'ওটা', 'যেটা', 'কেন', 'কিভাবে', 'কীভাবে', 'করো', 'দেখো', 'দেখ', 'হচ্ছে',
-]);
-
-function escapeRegExp(input: string): string {
-  return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 /**
  * Return the text of the LAST user message in the conversation — the part
@@ -354,7 +343,7 @@ export class ChatRequestHandler {
     const openAIMessages = this.buildFinalMessages(rawMessages, missionContext, userPrompt, log);
     const requestMessages = selectCurrentTurnMessages(openAIMessages);
     log(`Final: ${openAIMessages.length} OpenAI messages (after sanitizer + system msg)`);
-    log(`Request history window: ${requestMessages.length}/${openAIMessages.length} messages (current turn only)`);
+    log(`Request history window: ${requestMessages.length}/${openAIMessages.length} messages (last 2 turns)`);
     this.logMessageStructure(openAIMessages, 'openAIMessages', config.verboseLogging);
 
     // The latest user request also determines which workspace context is sent.
@@ -374,19 +363,22 @@ export class ChatRequestHandler {
     let toolsEnabled = true;
     let retriedWithoutTools = false;
 
-    // Detect models that don't support tool calling (reasoning models like deepseek-r1).
-    // Only match models that genuinely lack tool support — do NOT match qwen3.5 or
-    // other models that report "tools" in their Ollama capabilities.
-    const modelIdLower = model.id.toLowerCase();
-    const isReasoningModel = modelIdLower.includes('r1') ||
-      modelIdLower.includes('reasoning') ||
-      modelIdLower.includes('nonthinking') ||
-      // deepseek-r1 specifically — has /think only, no tools
-      (modelIdLower.includes('deepseek') && modelIdLower.includes('r1'));
-
-    if (isReasoningModel) {
+    // Withhold tools from models that don't support tool calling. A
+    // backend-discovered toolsSupported capability wins when available;
+    // the model-id substring heuristic (reasoning models like deepseek-r1)
+    // is only the fallback when discovery said nothing, so a model that
+    // reports "tools" in its Ollama capabilities keeps them even if its
+    // id contains e.g. "r1".
+    const discoveredToolsSupported = catalog.getDiscoveredToolsSupported(model.id);
+    if (shouldDisableToolsForModel(model.id, discoveredToolsSupported)) {
       toolsEnabled = false;
-      log(`Model ${model.id} detected as reasoning model — tools disabled, auto tool call detection enabled`);
+      log(
+        `Model ${model.id}: tools disabled ` +
+        (discoveredToolsSupported === false
+          ? '(backend reports no tool support)'
+          : '(reasoning-style model id, no discovered capability)') +
+        ', auto tool call detection enabled'
+      );
     }
 
     // Once anything has been streamed to the chat view we can no longer
@@ -452,7 +444,13 @@ export class ChatRequestHandler {
 
       const inputText = buildInputText(finalMessages);
       const toolsOverhead = Math.ceil(toolsSerializedLength / TOKEN_CONSTANTS.CHARS_PER_TOKEN);
-      const estimatedInputTokens = estimateTextTokens(inputText);
+      // Per-message estimate (Phase 5): script-aware, and image parts
+      // charge the fixed allowance instead of their base64 length.
+      // buildInputText above stays for the empty-response diagnostic.
+      const estimatedInputTokens = finalMessages.reduce(
+        (sum, msg) => sum + estimateMessageTokens(msg),
+        0
+      );
       const safeMaxOutputTokens = calculateSafeMaxOutputTokens({
         estimatedInputTokens,
         toolsOverhead,
@@ -515,10 +513,11 @@ export class ChatRequestHandler {
 
       this.logRequest(config, requestOptions);
 
-      // When ZombieCoder context is active, wrap the stream reporter
-      // in the evidence gate. Text parts are buffered until the stream ends,
-      // then flushed either as the proven response or as an honest
-      // "no proof" message (syllabus 8.6). Thinking/tool calls stream live.
+      // When ZombieCoder context is active, wrap the stream reporter in
+      // the evidence gate. This is log-only: text, thinking, and tool
+      // calls all stream to the user immediately and unchanged; after
+      // the stream ends the gate only logs whether the response carried
+      // evidence markers. It never buffers, withholds, or replaces text.
       const innerReporter = this.createStreamReporter(trackingProgress, (usage) => {
         capturedUsage = usage;
       });
@@ -629,8 +628,11 @@ export class ChatRequestHandler {
    * to the user's request:
    *   1. deduplicate by name (MCP tools can collide with Copilot built-ins),
    *   2. score each tool by keyword overlap between the user prompt and the
-   *      tool's name + description (name matches score higher),
-   *   3. always keep the core editing/search/terminal tools,
+   *      tool's name + description (name matches score higher; Bengali
+   *      keywords map to English equivalents in tokenizeToolSelectionPrompt),
+   *   3. score-first with reserved slots (Phase 5): the top half of the cap
+   *      goes to the best-scoring tools core or not, then core
+   *      editing/search/terminal tools fill the rest,
    *   4. cap at MAX_TOOLS_PER_REQUEST (still far below the raw catalog).
    *
    * Sending 71 tools makes several small/quantized servers return an EMPTY
@@ -653,42 +655,22 @@ export class ChatRequestHandler {
       return unique;
     }
 
-    // 2) Significant tokens from the user's latest message.
-    const tokens = new Set<string>();
-    for (const word of userPrompt.toLowerCase().split(/[^a-z0-9_]+/i)) {
-      if (word.length < 3 || TOOL_SELECTION_STOPWORDS.has(word)) { continue; }
-      tokens.add(word);
-    }
+    // 2) Significant tokens from the user's latest message (Unicode-aware,
+    // so a Bengali prompt yields relevance tokens too).
+    const tokens = tokenizeToolSelectionPrompt(userPrompt);
 
-    // 3) Score each tool: name match = +2, description match = +1.
-    const scored = unique.map((tool) => {
-      const name = tool.name.toLowerCase();
-      const description = (tool.description ?? '').toLowerCase();
-      let score = 0;
-      for (const token of tokens) {
-        const tokenRe = new RegExp(`\\b${escapeRegExp(token)}\\b`);
-        if (tokenRe.test(name)) {
-          score += 2;
-        } else if (description.includes(token)) {
-          score += 1;
-        }
-      }
-      const isCore = CORE_TOOL_PATTERNS.some((p) => p.test(tool.name));
-      return { tool, score, isCore };
-    });
-
-    // 4) Core first, then highest score, then name — cap the total.
-    scored.sort((a, b) => {
-      if (a.isCore !== b.isCore) { return a.isCore ? -1 : 1; }
-      if (b.score !== a.score) { return b.score - a.score; }
-      return a.tool.name.localeCompare(b.tool.name);
-    });
-
+    // 3) Score-first with reserved slots, then core fill, capped.
+    // (Ranking lives in chat/toolSelection so it is unit-testable.)
     const cap = Math.max(
       MIN_TOOLS_PER_REQUEST,
       Math.min(MAX_TOOLS_PER_REQUEST, unique.length)
     );
-    return scored.slice(0, cap).map((s) => s.tool);
+    return selectToolsByScore(
+      unique,
+      tokens,
+      (tool) => CORE_TOOL_PATTERNS.some((p) => p.test(tool.name)),
+      cap
+    );
   }
 
   private buildToolsConfig(
@@ -821,11 +803,26 @@ export class ChatRequestHandler {
     progress: vscode.Progress<vscode.LanguageModelResponsePart>,
     onUsage?: (usage: TokenUsage) => void
   ): StreamReporter {
+    // LanguageModelThinkingPart is not on every host build (Phase 5):
+    // feature-detect the constructor instead of assuming it, and fall
+    // back to a plain text part so reasoning is shown, not crashed on.
+    const thinkingPartCtor = (vscode as { LanguageModelThinkingPart?: unknown })
+      .LanguageModelThinkingPart;
+    const hasThinkingPart = typeof thinkingPartCtor === 'function';
     return {
       reportText: (text) => progress.report(new vscode.LanguageModelTextPart(text)),
-      reportThinking: (text) => progress.report(new vscode.LanguageModelThinkingPart(text)),
-      reportThinkingDone: () =>
-        progress.report(new vscode.LanguageModelThinkingPart('', '', { vscode_reasoning_done: true })),
+      reportThinking: (text) => progress.report(
+        hasThinkingPart
+          ? new vscode.LanguageModelThinkingPart(text)
+          : new vscode.LanguageModelTextPart(text)
+      ),
+      reportThinkingDone: () => {
+        if (hasThinkingPart) {
+          progress.report(
+            new vscode.LanguageModelThinkingPart('', '', { vscode_reasoning_done: true })
+          );
+        }
+      },
       reportToolCall: (id, name, args) =>
         progress.report(new vscode.LanguageModelToolCallPart(id, name, args)),
       reportUsage: (usage) => {

@@ -103,3 +103,35 @@ describe('contextBuilder — targeted ZombieCoder workspace context', () => {
         assert.ok(String(msg?.content).includes('project: demo'));
     });
 });
+
+// Phase 5 tests below — written as text, NOT RUN (no execution on
+// Muse's machine); run via the repo test suite.
+describe('contextBuilder — Bengali relevance (Phase 5, NOT RUN)', () => {
+    test('Bengali prompt matches Bengali workspace lines whole, not fragments', () => {
+        const message = buildMissionSystemMessage(makeContext({
+            ssot: 'ডাটাবেস সংযোগ ঠিক আছে\nস্ক্রিপ্ট চালানোর নিয়ম আলাদা\nunrelated billing line',
+            syllabus: '',
+            memorySummary: '',
+            mcpTools: '',
+        }), { userPrompt: 'ডাটাবেস সংযোগ কেন ব্যর্থ হচ্ছে' });
+        assert.ok(message.includes('ডাটাবেস সংযোগ ঠিক আছে'));
+        assert.ok(!message.includes('unrelated billing'));
+    });
+
+    test('NFC: decomposed prompt matches composed workspace line', () => {
+        const message = buildMissionSystemMessage(makeContext({
+            ssot: 'পড়ার নিয়ম এখানে লেখা\nunrelated billing line',
+            syllabus: '',
+            memorySummary: '',
+            mcpTools: '',
+        }), { userPrompt: '\u09AA\u09A1\u09BC\u09BE\u09B0' }); // decomposed পড়ার
+        assert.ok(message.includes('পড়ার নিয়ম'));
+    });
+
+    test('Bengali stopword-only prompt selects nothing', () => {
+        const message = buildMissionSystemMessage(makeContext(), {
+            userPrompt: 'আমি তুমি আর কিন্তু যদি তাহলে',
+        });
+        assert.ok(!message.includes('## Relevant SSOT'));
+    });
+});

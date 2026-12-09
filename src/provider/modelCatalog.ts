@@ -41,9 +41,9 @@ export class ModelCatalog {
   private fetchLast?: { at: number; result: LanguageModelChatInformation[] };
   /**
    * Real server-reported context per model id (`max_model_len` / etc.).
-   * Needed because the picker-facing `maxInputTokens` is the full context
-   * on purpose — the chat-response code path needs the separate true value
-   * so it doesn't double-count when budgeting output tokens.
+   * Needed because the picker-facing `maxInputTokens` is the context minus
+   * the reserved output — the chat-response code path needs the separate
+   * true total so it doesn't double-count when budgeting output tokens.
    */
   private readonly contextByModelId: Map<string, number> = new Map();
   /**
@@ -85,6 +85,17 @@ export class ModelCatalog {
    */
   public getDiscoveredParams(modelId: string): Readonly<Record<string, number>> | undefined {
     return this.discoveredByModelId.get(modelId)?.samplerParams;
+  }
+
+  /**
+   * Backend-discovered tool-calling capability for one model, or
+   * `undefined` when discovery didn't say (non-Ollama backend, older
+   * server, or the model list hasn't been fetched yet). Consumed by the
+   * chat request handler, where a discovered verdict wins over the
+   * model-id heuristic for withholding tools.
+   */
+  public getDiscoveredToolsSupported(modelId: string): boolean | undefined {
+    return this.discoveredByModelId.get(modelId)?.toolsSupported;
   }
 
   public getLastSuccessfulFetchAt(): number | undefined {
@@ -267,9 +278,10 @@ export class ModelCatalog {
 
   /**
    * Resolve the real server-reported context size for a model. The
-   * picker-facing `maxInputTokens` equals `totalContext`, so naive
-   * `maxInputTokens + maxOutputTokens` would overshoot by `maxOutputTokens`
-   * and cause context-length errors at the server.
+   * picker-facing `maxInputTokens` is `totalContext - maxOutputTokens`
+   * (Phase 5), so the true total is recovered by adding the output
+   * reservation back — using maxInputTokens alone would shrink the
+   * chat budget by maxOutputTokens a second time.
    */
   public resolveModelMaxContext(model: LanguageModelChatInformation): number {
     let context: number;
@@ -278,10 +290,10 @@ export class ModelCatalog {
       context = cached;
     } else if (model.maxInputTokens && model.maxInputTokens > 0) {
       // Fallback path: the model list hasn't been fetched yet in this session
-      // (e.g. VS Code routed a cached chat directly to the provider). Use the
-      // picker-facing input window, which equals totalContext after the
-      // provideLanguageModelChatInformation change.
-      context = model.maxInputTokens;
+      // (e.g. VS Code routed a cached chat directly to the provider).
+      // maxInputTokens already excludes the output reservation, so add it
+      // back to recover the total context.
+      context = model.maxInputTokens + Math.max(0, model.maxOutputTokens || 0);
     } else {
       context = TOKEN_CONSTANTS.DEFAULT_CONTEXT_TOKENS;
     }

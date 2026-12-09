@@ -24,6 +24,11 @@ const MAX_TOTAL_LOCAL_CONTEXT_CHARS = 1_800;
 const QUERY_STOPWORDS = new Set([
     'the', 'and', 'for', 'with', 'from', 'this', 'that', 'what', 'where', 'when', 'which',
     'আমাদের', 'এখানে', 'এটা', 'ওটা', 'যেটা', 'কেন', 'কিভাবে', 'কীভাবে', 'করো', 'দেখো', 'দেখ', 'হচ্ছে',
+    // Phase 5: modest Bengali stopword expansion — pronouns, auxiliaries
+    // and postpositions that otherwise match almost every workspace line.
+    'আমি', 'তুমি', 'আপনি', 'আমরা', 'তারা', 'এই', 'সেই', 'আর', 'এবং', 'বা', 'কিন্তু',
+    'যদি', 'তাহলে', 'হয়', 'হবে', 'আছে', 'নেই', 'কি', 'কী', 'কে', 'কোন', 'কখন', 'কোথায়',
+    'আমার', 'তোমার', 'আপনার', 'থেকে', 'জন্য', 'সাথে', 'মধ্যে', 'করে', 'করা', 'করতে', 'দাও',
 ]);
 
 function normalizeWorkspacePath(value: string, workspaceRoot: string): string {
@@ -43,7 +48,16 @@ function normalizeWorkspacePath(value: string, workspaceRoot: string): string {
 }
 
 function queryTerms(query: string): string[] {
-    return [...new Set((query.toLocaleLowerCase().match(/[\p{L}\p{N}_./-]+/gu) ?? [])
+    // Same Unicode shape as chat/toolSelection: a token starts with a
+    // letter/number/underscore and may continue with combining marks
+    // (\p{M}) and ZWNJ/ZWJ, so Bengali words keep vowel signs and virama
+    // attached instead of fragmenting at every mark (the old regex had
+    // no \p{M}: "ফাইলটা" shattered into pieces that matched nothing).
+    // A trailing path-ish segment (/api/users, foo.ts) stays one term.
+    // NFC first so prompt and workspace lines compare in one form.
+    const normalized = query.normalize('NFC').toLocaleLowerCase();
+    const pattern = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}_\u200C\u200D]*(?:[./-][\p{L}\p{N}_][\p{L}\p{N}\p{M}_\u200C\u200D]*)*/gu;
+    return [...new Set((normalized.match(pattern) ?? [])
         .filter((term) => term.length >= 2 && !QUERY_STOPWORDS.has(term)))];
 }
 
@@ -53,11 +67,14 @@ function selectRelevantLines(value: string, query: string, limit: number, worksp
     const terms = queryTerms(query);
     if (terms.length === 0) { return ''; }
 
-    const matches = normalizeWorkspacePath(value, workspaceRoot).split(/\r?\n/)
+    const matches = normalizeWorkspacePath(value, workspaceRoot).normalize('NFC').split(/\r?\n/)
         .map((line, index) => ({
             line: line.trim(),
             index,
-            score: terms.reduce((score, term) => score + (line.toLocaleLowerCase().includes(term) ? 1 : 0), 0),
+            score: terms.reduce(
+                (score, term) => score + (line.normalize('NFC').toLocaleLowerCase().includes(term) ? 1 : 0),
+                0
+            ),
         }))
         .filter((entry) => entry.line && entry.score > 0)
         .sort((a, b) => b.score - a.score || a.index - b.index)

@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { parseContextOverflowError } from '../chat/contextWindow';
+import { redactUrlsInText } from './configValidation';
 
 type Logger = (message: string) => void;
 
@@ -9,7 +10,7 @@ type Logger = (message: string) => void;
  * (bad server URL, context-window overrides, fetch failures).
  */
 export function promptOpenSettings(message: string, log: Logger): void {
-  vscode.window.showErrorMessage(message, 'Open Settings').then(
+  vscode.window.showErrorMessage(redactUrlsInText(message), 'Open Settings').then(
     (selection: string | undefined) => {
       if (selection === 'Open Settings') {
         vscode.commands.executeCommand(
@@ -58,12 +59,15 @@ function promptToolCallingError(log: Logger, showOutput: () => void): void {
  * message. Always rethrows so VS Code marks the chat turn as failed.
  */
 export function handleChatError(error: unknown, log: Logger, showOutput: () => void): never {
-  const errorMessage = error instanceof Error ? error.message : String(error);
+  // Redacted copy for log/toast; the original error is rethrown untouched.
+  const errorMessage = redactUrlsInText(
+    error instanceof Error ? error.message : String(error)
+  );
   const errorStack = error instanceof Error ? error.stack : '';
 
   log(`ERROR: Chat request failed: ${errorMessage}`);
   if (errorStack) {
-    log(`Stack trace: ${errorStack}`);
+    log(`Stack trace: ${redactUrlsInText(errorStack)}`);
   }
 
   // Be conservative — only treat the error as a tool-calling format error

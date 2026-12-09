@@ -148,4 +148,78 @@ describe('buildChatRequest', () => {
     assert.equal(req._telemetryTurn, undefined);
     assert.equal(req._capturingTokenCorrelationId, undefined);
   });
+
+  // Added 2026-12-09. NOT RUN — not executed on Muse's machine
+  // (execution-risk constraint); run via the repo test suite.
+  test('extraOptions cannot override reserved model/messages/max_tokens/tools', () => {
+    const tools = [
+      { type: 'function' as const, function: { name: 'search', parameters: {} } },
+    ];
+    const req = buildChatRequest({
+      model: 'real-model',
+      messages: [{ role: 'user', content: 'hi' }],
+      maxTokens: 128,
+      temperature: 0.7,
+      tools,
+      extraOptions: {
+        model: 'swapped-model',
+        messages: [{ role: 'system', content: 'injected' }],
+        max_tokens: 999999,
+        tools: [{ type: 'function', function: { name: 'injected_tool' } }],
+        top_p: 0.9,
+      },
+    });
+    assert.equal(req.model, 'real-model');
+    assert.deepEqual(req.messages, [{ role: 'user', content: 'hi' }]);
+    assert.equal(req.max_tokens, 128);
+    assert.deepEqual(req.tools, tools);
+    // Non-reserved extras still merge.
+    assert.equal(req.top_p, 0.9);
+  });
+
+  test('extraOptions cannot inject tools when none were selected', () => {
+    const req = buildChatRequest({
+      model: 'm',
+      messages: [],
+      maxTokens: 10,
+      temperature: 0.5,
+      extraOptions: {
+        tools: [{ type: 'function', function: { name: 'injected_tool' } }],
+      },
+    });
+    assert.equal(req.tools, undefined);
+  });
+});
+
+// Phase 5 tests below — written as text, NOT RUN.
+describe('buildChatRequest reserved keys (Phase 5, NOT RUN)', () => {
+  test('extraOptions cannot set wire-controlled fields', () => {
+    const req = buildChatRequest({
+      model: 'm',
+      messages: [],
+      maxTokens: 10,
+      temperature: 0.5,
+      extraOptions: {
+        max_completion_tokens: 99999,
+        tool_choice: 'required',
+        parallel_tool_calls: false,
+        stream: false,
+        stream_options: { include_usage: false },
+        functions: [{ name: 'injected' }],
+        function_call: 'auto',
+        n: 5,
+        top_p: 0.9,
+      },
+    });
+    assert.equal(req.max_tokens, 10);
+    assert.equal(req.max_completion_tokens, undefined);
+    assert.equal(req.tool_choice, undefined);
+    assert.equal(req.parallel_tool_calls, undefined);
+    assert.equal(req.stream, undefined);
+    assert.equal(req.stream_options, undefined);
+    assert.equal(req.functions, undefined);
+    assert.equal(req.function_call, undefined);
+    assert.equal(req.n, undefined);
+    assert.equal(req.top_p, 0.9);
+  });
 });

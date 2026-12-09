@@ -1,133 +1,131 @@
 # Known issues
 
-**Audit date:** 2026-12-09  
-**Extension version:** 2.0.0  
-**Scope:** `src/`, `docs/`  
-**Method:** source review plus `npm run test-compile`, `npm test`, `npm run lint`, and `npm run esbuild`.
+- **Audit date:** 2026-12-09
+- **Extension version:** 2.0.0
+- **Scope:** working-tree update across `src/`, `docs/`, `.gitignore`, and `package.json`
+- **Method:** diff review plus `npm run test-compile`, `npm test`, `npm run lint -- --max-warnings 0`, `npm run esbuild`, `npm run package`, and `git diff --check`.
 
 ## Verification baseline
 
 | Check | Result |
 | --- | --- |
 | `npm run test-compile` | exit 0 |
-| `npm test` | 572 passed, 0 failed, 115 suites |
-| `npm run lint` | 0 errors, 5 `no-console` warnings |
+| `npm test` | 633 passed, 0 failed, 128 suites |
+| `npm run lint -- --max-warnings 0` | exit 0, 0 errors, 0 warnings |
 | `npm run esbuild` | exit 0 |
+| `npm run package` | exit 0, 87 files, about 268 KB |
+| `git diff --check` | exit 0 |
+| `package.json` JSON parse | exit 0 |
+| `assets/icon-128.png` | 128×128 RGBA PNG |
 
-Items marked `NOT_TESTED` were confirmed by reading the source but were not reproduced against a live inference server. They should get a runtime test while being fixed.
+Items marked `NOT_TESTED` were verified by reading the source and running unit
+tests, but were not reproduced against a live inference or MCP server.
 
 ## Resolved during this audit
 
-- `src/config/secretMigration.ts:170` declared an unused `config` binding (`TS6133`). The test build failed before any test ran. The unused binding was removed, after which the full suite compiled and passed. A CI gate (`lint` + `test-compile` + `test`) would have blocked this earlier.
+The working tree is a fix pass for the 12 findings in the previous audit. All
+12 were re-checked against the current source and the passing suite.
+
+| # | Previous finding | Resolution evidence |
+| --- | --- | --- |
+| 1 | Only the latest user turn was sent | `src/chat/conversationWindow.ts:40` defaults to 2 turns; `:76-119` keeps the prior user/assistant pair under an 8192-token history budget; covered by `src/chat/__tests__/conversationWindow.test.ts`. |
+| 2 | Image parts were dropped or lost on merge | `src/mission/promptSanitizer.ts:124-145` preserves non-text parts, `:227-232` keeps images from a dropped wrapper, `:244-250` keeps image-only messages, and `:274-280` merges as structured parts. |
+| 3 | Instruction tags were stripped from every role | `src/mission/promptSanitizer.ts:18-21` separates Copilot-specific tags; `:207-241` strips only an identified wrapper candidate. Later user content passes verbatim. |
+| 4 | Legitimate 300+ character user text could be dropped as boilerplate | `src/mission/promptSanitizer.ts:30-37` requires 4 distinct phrases and `:60-78` applies the check; wrapper scoping is at `:207-241`. |
+| 5 | Tool-relevance tokenizer was ASCII-only | `src/chat/toolSelection.ts:52-66` uses Unicode property escapes and keeps combining marks; `src/chat/__tests__/toolSelection.test.ts` passes 11 tests including Bengali prompts. |
+| 6 | Reasoning-model tool disabling used name substrings only | Discovered capability is exposed at `src/provider/modelCatalog.ts:97-99` and preferred at `src/provider/chatRequestHandler.ts:372-381`; fallback logic is `src/chat/toolSelection.ts:165-176`. |
+| 7 | A transient Ollama discovery failure was cached forever | `src/discovery/ollamaDiscovery.ts:138` adds a 5-minute negative TTL; `:186-203` expires per-model negatives and `:207-235` re-probes a negative detection verdict. |
+| 8 | `extraOptions` could override `model`, `messages`, or tools | `src/api/requestBuilder.ts:36-46` defines reserved keys and `:68-72` strips them before merge. |
+| 9 | SSE required the exact `data: ` prefix | `src/api/client.ts:155-156` accepts `data:` and `:498-504` strips at most one space; `[DONE]` is handled as a terminal sentinel. |
+| 10 | Configured URL credentials could leak into logs and notifications | `src/provider/configValidation.ts:15-29` rejects userinfo; `:50-83` redacts userinfo and query values; redaction is applied in `client.ts`, `commands/index.ts`, `chat/errorDiagnostics.ts`, `status/format.ts`, `status/statusBarManager.ts`, `extension.ts`, `notifications.ts`, and `transport.ts`. |
+| 11 | Evidence-gate docs described blocking and replacement | `docs/features/evidence-gate.md`, `README.md`, and the handler comment now describe the log-only contract; `GatedStreamReporter` forwards text immediately (`src/mission/evidenceGate.ts:170-225`). |
+| 12 | Direct `console.*` calls bypassed the output channel | `src/extension.ts:37-42` creates one output channel and wires it into the provider; no `console.*` calls remain in non-test `src/` files. |
+
+Additional fixes made during this audit:
+
+- `.gitignore` lost its secret/artifact block in the working-tree update. The
+  `.env*`, PEM/key, audio, coverage, scratch, and OS-noise rules were restored
+  (`.gitignore:16-41`); credentials and local audio must never be committed.
+- `package.json:10` pointed at a different repository
+  (`Zevo-VS-Code-extensions.git`, remote HEAD `b961cb7`) than the configured
+  `origin` (`zevo-extension.git`, HEAD `526a24e`). It now matches `origin`.
+- `docs/development/current-status.md` had reverted to the 2026-11-30 state
+  (wrong remote, 435-test count, old package size). It now records the current
+  remote, 633-test baseline, and package result.
+- `README.md:37` and `docs/usage/configuration.md:19` still advertised
+  `defaultMaxTokens: 262144` while the manifest now sets `32768`; both docs
+  were aligned to the manifest.
+- The only lint warning (`ThinkingPart` naming) was renamed to
+  `thinkingPartCtor` in `src/provider/chatRequestHandler.ts:809`.
 
 ## Open issues
 
 | # | Severity | Area | Summary | Evidence |
 | --- | --- | --- | --- | --- |
-| 1 | High | Chat history | Only the latest user turn is sent; earlier user and assistant turns are dropped. | `src/chat/conversationWindow.ts:8-20`; `src/provider/chatRequestHandler.ts:355` |
-| 2 | High | Sanitizer | Image-only user messages are dropped and image parts are lost when user messages merge. | `src/mission/promptSanitizer.ts:20-37`, `:111-113`, `:140-148` |
-| 3 | High | Sanitizer | `<context>`, `<skills>`, `<agents>` blocks are stripped from every role, including user content. | `src/mission/promptSanitizer.ts:6-10`, `:56-81`, `:107` |
-| 4 | Medium | Sanitizer | A user message of 300+ characters with two boilerplate keywords is dropped as Copilot boilerplate. | `src/mission/promptSanitizer.ts:40-53`, `:100-104` |
-| 5 | High | Tool selection | The relevance tokenizer is ASCII-only, so Bengali prompts contribute no tool-selection tokens. | `src/provider/chatRequestHandler.ts:658` |
-| 6 | Medium | Tool selection | Reasoning-model tool disabling uses name substrings instead of the discovered `toolsSupported` capability. | `src/provider/chatRequestHandler.ts:377-390`; `src/provider/modelCatalog.ts:215` |
-| 7 | Medium | Discovery | A transient `/api/show` failure is cached as "no metadata" until `reset()`. | `src/discovery/ollamaDiscovery.ts:138-144`, `:158-165` |
-| 8 | Medium | Request building | `extraOptions` is merged last without a reserved-key blocklist; it can override `model`, `messages`, `max_tokens`, `tools`, and related fields. | `src/api/requestBuilder.ts:50-55`; call site `src/provider/chatRequestHandler.ts:494-508` |
-| 9 | Medium | Transport | The SSE parser accepts only the exact `data: ` prefix; servers that send `data:{...}` have their events ignored. | `src/api/client.ts:144-145`, `:457-458` |
-| 10 | Medium | Security | A model-fetch error includes the configured URL verbatim, so userinfo or query credentials can appear in logs and notifications. | `src/api/client.ts:302-314`; `src/provider/configValidation.ts:12-25` |
-| 11 | Low | Evidence gate | Comments and docs describe blocking or replacing text, but the implementation is advisory and streams text immediately. | `src/provider/chatRequestHandler.ts:518-529` versus `:545`; `src/mission/evidenceGate.ts:154-208`; `docs/features/evidence-gate.md:29-33`, `:51-55`; `README.md:29` |
-| 12 | Low | Logging | Five direct `console.log` / `console.error` calls bypass the extension output channel and produce the 5 lint warnings. | `src/extension.ts:35`, `:36`, `:52`, `:171`, `:197` |
+| 1 | Low | MCP transport | A failed `initialize` handshake is cached as initialized, so it is not retried until `reset()` or the endpoint changes. The `notifications/initialized` response body is also not consumed. | `src/mission/mcpConnector.ts:381-423` (assignment at `:422`), notification request at `:400-412`. |
+| 2 | Low | Test hygiene | Many test comments still say "NOT RUN" or "written as text", but the suite runs and passes all 633 tests. | `src/chat/__tests__/toolSelection.test.ts:1-2`, `src/mission/__tests__/promptSanitizer.test.ts:1`, `src/chat/__tests__/conversationWindow.test.ts:1`, `src/provider/__tests__/configValidation.test.ts:120`, and others. |
+| 3 | Low | Product decision | The manifest default `defaultMaxTokens` changed from `262144` to `32768` in this working tree; docs now match the manifest, but the intended default for large-context servers should be confirmed. The code fallback constant remains `8192`. | `package.json:147-150`; `README.md:37`; `docs/usage/configuration.md:19`; `src/chat/tokenBudget.ts:15`. |
 
 ## Details and suggested fixes
 
-### 1. Multi-turn history is dropped
+### 1. MCP handshake failure is cached
 
-`selectCurrentTurnMessages()` keeps only messages from the latest user turn onward. Everything before it is discarded except `system` messages. A follow-up such as "make that better" therefore reaches the model without the previous answer it refers to.
+`ensureInitialized()` sets `this.initializedUrl = mcpUrl` after the try/catch,
+including the branch that logs "initialize not accepted (continuing
+session-less)". A transient network error or a 5xx on the first sync therefore
+suppresses the handshake for the rest of the configuration generation. The
+notification POST is fire-and-forget but its response body is not consumed or
+cancelled, which can leave a connection undrained.
 
-**Fix:** keep at least the previous two turns, or store a bounded assistant summary in the system context. Add a regression test that asserts a completed prior assistant answer survives.
+**Suggested fix:** mark the endpoint initialized only after a successful
+handshake. If legacy servers that reject `initialize` need to stay session-less,
+cache that rejection under a separate, short-lived verdict instead of treating
+it as success. Consume or cancel the notification response body.
 
-### 2. Image parts are not preserved
+### 2. Test comments are stale
 
-`getMessageText()` extracts text only. An image-only user message produces an empty string and is removed by the empty-payload check. When two consecutive user messages merge, the content is replaced by a string, so the image part disappears.
+The test runner executed every compiled test file, including the newer Phase 4
+and Phase 5 tests; the run reports 633 passed. Comments such as "NOT RUN — not
+executed on Muse's machine" now contradict the repository state.
 
-**Fix:** merge structured content arrays instead of replacing them with text, and keep non-text parts when the text is empty. Add tests for image-only and mixed parts.
+**Suggested fix:** in a small docs-only cleanup, remove the stale "NOT RUN"
+wording or replace it with the date the test entered the passing suite. Do not
+change test behavior.
 
-### 3. Instruction tags are stripped from user content
+### 3. Confirm the `defaultMaxTokens` change
 
-`stripInstructionBlocksFast()` removes `context`, `skills`, `agents`, and related blocks from every message role. A user who pastes legitimate XML or code containing one of those tags loses that content.
+The working tree changes the manifest default from `262144` to `32768`. This is
+a user-visible behavior change: servers that report no context size will now be
+budgeted at 32K instead of 256K. The docs were aligned to the manifest so they
+are no longer contradictory, but the product intent still needs a decision.
 
-**Fix:** apply tag stripping only to the Copilot system wrapper, or restrict it to roles and tag positions that are known to be injected boilerplate.
+**Suggested fix:** confirm `32768` is deliberate. If large-context servers need
+the old value, revert the manifest and both docs together; keep
+`TOKEN_CONSTANTS.DEFAULT_CONTEXT_TOKENS` as the last-resort fallback only.
 
-### 4. User text can be mistaken for boilerplate
+## External-test caveats
 
-Boilerplate detection runs on all roles. A 300+ character user message that repeats two listed keywords is discarded.
+- Issues 7, 9, and 10 are covered by unit tests but were not exercised against
+  a live Ollama server or a configured remote endpoint in this audit.
+- MCP framing (`initialize`, session headers, SSE responses, pagination) is
+  unit-tested with local fixtures; a live streamable-HTTP MCP server was
+  `NOT_TESTED`.
+- Marketplace publication and end-to-end connectivity against a user's
+  inference server remain `NOT_TESTED`.
 
-**Fix:** apply the heuristic to the Copilot wrapper only, or require structural markers instead of keyword count.
+## Priority order for the next pass
 
-### 5. ASCII-only tool tokenizer
+1. Decide the `defaultMaxTokens` product default (issue 3).
+2. Add retry/backoff for a failed MCP initialize (issue 1).
+3. Clean up stale test comments (issue 2).
+4. Run the live-server probes for Ollama discovery, SSE spacing, URL
+   redaction, and MCP transport.
 
-Tool relevance splits the prompt on `[^a-z0-9_]+`. Bengali words normalise to empty fragments, so only core tools and alphabetical order decide what is sent.
+## Audit ground rules
 
-**Fix:** tokenize with Unicode property escapes (`\p{L}\p{M}\p{N}`), normalise Bengali inflections, and keep the existing English path.
-
-### 6. Name-based reasoning-model detection
-
-`isReasoningModel` matches substrings such as `r1`, `reasoning`, and `nonthinking`. The Ollama discovery layer already exposes `toolsSupported` (`modelCatalog.ts:215`), but the handler does not consult it. A model whose name contains one of those strings loses tools even when it supports them.
-
-**Fix:** prefer discovered capability; use the name heuristic only when no capability was reported, and log why tools were disabled.
-
-### 7. Negative Ollama discovery results are permanent
-
-`enrichModel()` stores `undefined` for any non-cancelled failure, including timeouts and HTTP 500 responses. The entry stays until `reset()`, so one transient failure removes metadata for the rest of the configuration generation.
-
-**Fix:** cache only successful parses, or give negative results a short TTL and retry on the next model refresh.
-
-### 8. `extraOptions` can override protocol fields
-
-`buildChatRequest()` copies every `extraOptions` key except those beginning with `_`. The call site spreads `options.modelOptions` last, so caller options can replace `model`, `messages`, `max_tokens`, `tools`, `tool_choice`, and `parallel_tool_calls`. The disallowed list is not enforced.
-
-**Fix:** add a reserved-key blocklist and allow only sampler keys (`temperature`, `top_p`, `top_k`, `min_p`, `repeat_penalty`, and similar). Add a test that asserts `model` and `messages` cannot be overridden.
-
-### 9. Strict SSE prefix
-
-`SSE_DATA_PREFIX` is `data: ` and `parseSseLine()` returns `null` for anything that does not start with it. A compliant server may send `data:{...}` with no space.
-
-**Fix:** accept `data:` with optional following whitespace, and add a fixture for the no-space form.
-
-### 10. URL credentials can leak into errors
-
-`isValidServerUrl()` accepts userinfo and query strings. `tryFetchModels()` hides the URL in the 404 alternate-path log unless verbose logging is on, but its final error still interpolates the URL:
-
-`Failed to fetch models from ${url}: ...`
-
-That message can reach a notification or the status bar.
-
-**Fix:** redact userinfo and query values before logging, or reject userinfo in URL validation. Add a fixture with `http://user:pass@host/v1`.
-
-### 11. Evidence gate documentation is stale
-
-The handler comment says text parts are buffered until the stream ends and then replaced by a proof message. The implementation streams text immediately (`GatedStreamReporter.reportText`) and only logs an advisory verdict in `flush()`. `docs/features/evidence-gate.md` still describes a "Blocked" result, and `README.md` calls the feature "response validation".
-
-**Fix:** decide the intended contract. If advisory is correct, update the comment, docs, and README; if blocking is correct, implement buffering with an explicit timeout and tests. Do not leave the two descriptions in place.
-
-### 12. Direct console logging
-
-Five calls bypass the extension output channel. They are the only lint warnings in the project.
-
-**Fix:** route them through a single `LogOutputChannel` and remove the lint warnings.
-
-## Priority order for the fix pass
-
-1. Add the CI gate: `npm run lint`, `npm run test-compile`, and `npm test` on every change.
-2. Fix the sanitizer data loss (issues 2, 3, and 4) and add image/XML fixtures.
-3. Fix the Unicode tool tokenizer and use discovered `toolsSupported` (issues 5 and 6).
-4. Accept `data:` without a space and redact URL credentials (issues 9 and 10).
-5. Add the reserved-key blocklist (issue 8).
-6. Keep at least two turns of chat history (issue 1).
-7. Add a TTL for negative Ollama results (issue 7).
-8. Align evidence-gate comments and docs (issue 11) and move console calls to the output channel (issue 12).
-
-## Fix-pass ground rules
-
-- Do not weaken or delete existing tests; add one regression test per fixed issue.
-- Exercise issues 7, 9, and 10 against a real configured server; the source review alone is `NOT_TESTED`.
-- Never commit `.zombiecoder/`, build output, local audio, or credentials; the repository `.gitignore` already excludes them.
+- Do not weaken or delete existing tests; add one regression test per fixed
+  issue.
+- Never commit `.zombiecoder/`, build output, local audio, or credentials. The
+  repository `.gitignore` now excludes them again.
+- A source-only verification is `NOT_TESTED`, not a pass, until the live path
+  is exercised.

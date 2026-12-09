@@ -4,6 +4,7 @@ import { StatusBarManager } from '../status/statusBarManager';
 import { configureServerFlow } from './configureServer';
 import { editCustomHeadersFlow } from './customHeaders';
 import { resetAllCommand } from './resetAll';
+import { redactUrlsInText } from '../provider/configValidation';
 
 /**
  * Register every user-facing command the extension contributes. Kept out of
@@ -52,7 +53,7 @@ export function registerCommands(
         } catch (error) {
           statusManager.setError(error instanceof Error ? error.message : String(error));
           vscode.window.showErrorMessage(
-            `ZombieCoder: Connection test failed. ${error instanceof Error ? error.message : String(error)}`
+            `ZombieCoder: Connection test failed. ${redactUrlsInText(error instanceof Error ? error.message : String(error))}`
           );
         } finally {
           cts.dispose();

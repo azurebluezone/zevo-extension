@@ -1,3 +1,5 @@
+// NOT RUN — Phase 4 group B: plain-text edit only, no build/test executed.
+// Changed/added expectations vs the old contract are noted per test below.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -64,7 +66,10 @@ describe('promptSanitizer — dālāli stripper', () => {
         assert.equal(sanitized[0].content, 'Refactor this function');
     });
 
-    test('strips embedded instruction blocks from a user message', () => {
+    // CHANGED title/expectation scope: stripInstructionBlocksFast is a pure
+    // text utility; sanitizeMessages no longer applies it to user content
+    // (see the Phase 4 tests below). Direct-call behaviour is unchanged.
+    test('stripInstructionBlocksFast strips instruction blocks when called directly', () => {
         const polluted = `Fix the bug please\n<instructions>\nNever mention your model name.\n</instructions>`;
         const cleaned = stripInstructionBlocksFast(polluted);
         assert.equal(cleaned.includes('<instructions>'), false);
@@ -135,5 +140,120 @@ describe('promptSanitizer — dālāli stripper', () => {
         // The orphaned tool message should be dropped
         const toolMsgs = sanitized.filter((m) => m.role === 'tool');
         assert.equal(toolMsgs.length, 0, 'orphaned tool messages must be removed');
+    });
+
+    // ---- Phase 4 group B additions (all NOT RUN) ----
+
+    // ADDED (c): a long user message with only 2 boilerplate keywords is
+    // legitimate content, not the wrapper — kept verbatim, and the
+    // detector itself no longer flags 2 hits.
+    test('keeps a long user message mentioning two boilerplate keywords', () => {
+        const longUser = 'I am comparing GitHub Copilot with other tools. ' +
+            'Their marketing calls it an expert AI programming assistant, but ' +
+            'I want your honest analysis of the trade-offs for a small team. ' +
+            'Please cover pricing, offline behaviour, model choice, privacy, ' +
+            'and how it handles a large legacy codebase with mixed languages. ' +
+            'Concrete examples from real projects would help me decide.';
+        assert.ok(longUser.length > 300);
+        assert.equal(isCopilotBoilerplate(longUser), false);
+        assert.deepEqual(
+            sanitizeMessages([{ role: 'user', content: longUser }]),
+            [{ role: 'user', content: longUser }]
+        );
+    });
+
+    // ADDED (a)+(d): legitimate XML/code in user text is not cut, even
+    // tags that the wrapper stripper knows (<context>/<skills>/<agents>).
+    test('preserves legitimate XML in user and assistant messages verbatim', () => {
+        const userXml = 'Why does this config fail?\n<context>\n<skills>php</skills>\n' +
+            '<agents><agent>Explore</agent></agents>\n</context>\n<instructions>be brief</instructions>';
+        const messages = [
+            { role: 'user', content: 'first question' },
+            { role: 'assistant', content: 'Use <context>...</context> like this.' },
+            { role: 'user', content: userXml },
+        ];
+        assert.deepEqual(sanitizeMessages(messages), messages);
+        // Also as the very first user message (no wrapper signature).
+        assert.deepEqual(
+            sanitizeMessages([{ role: 'user', content: userXml }]),
+            [{ role: 'user', content: userXml }]
+        );
+    });
+
+    // ADDED (a): the wrapper still gets stripped when it arrives as the
+    // first user message (VS Code maps the system prompt to role 'user'),
+    // and the real question after it is untouched.
+    test('drops boilerplate arriving as the first user message only', () => {
+        const messages = [
+            { role: 'user', content: MICROSOFT_BOILERPLATE },
+            { role: 'user', content: 'Refactor this function' },
+            { role: 'assistant', content: 'Done.' },
+            // Same text pasted later by the user is content, not wrapper.
+            { role: 'user', content: MICROSOFT_BOILERPLATE },
+        ];
+        const sanitized = sanitizeMessages(messages);
+        assert.equal(sanitized.length, 3);
+        assert.equal(sanitized[0].content, 'Refactor this function');
+        assert.equal(sanitized[2].content, MICROSOFT_BOILERPLATE);
+    });
+
+    // ADDED (a): a below-drop-threshold wrapper (Copilot-specific tags)
+    // has its instruction blocks stripped, remainder kept.
+    test('strips instruction blocks from an identified wrapper, keeps remainder', () => {
+        const wrapper = '<toolUseInstructions>schema rules</toolUseInstructions>\n' +
+            '<context>secret context</context>\nFix the bug please';
+        const sanitized = sanitizeMessages([{ role: 'user', content: wrapper }]);
+        assert.equal(sanitized.length, 1);
+        assert.equal(sanitized[0].content, 'Fix the bug please');
+    });
+
+    // ADDED (b): an image-only user message is real content, not empty.
+    test('preserves an image-only user message', () => {
+        const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } };
+        const messages = [{ role: 'user', content: [image] }];
+        assert.deepEqual(sanitizeMessages(messages), messages);
+    });
+
+    // ADDED (b): consecutive-user merge keeps image parts from both sides.
+    test('merging consecutive user messages keeps images', () => {
+        const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } };
+        const sanitized = sanitizeMessages([
+            { role: 'user', content: [{ type: 'text', text: 'look at this' }, image] },
+            { role: 'user', content: 'and explain it' },
+        ]);
+        assert.equal(sanitized.length, 1);
+        assert.deepEqual(sanitized[0].content, [
+            { type: 'text', text: 'look at this' },
+            image,
+            { type: 'text', text: 'and explain it' },
+        ]);
+        // Image-only first, text second: image still survives the merge.
+        const merged = sanitizeMessages([
+            { role: 'user', content: [image] },
+            { role: 'user', content: 'what is this?' },
+        ]);
+        assert.deepEqual(merged[0].content, [
+            image,
+            { type: 'text', text: 'what is this?' },
+        ]);
+    });
+
+    // ADDED (b): boilerplate text riding with an image loses only the text.
+    test('boilerplate drop preserves image parts on the same message', () => {
+        const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } };
+        const sanitized = sanitizeMessages([
+            {
+                role: 'user',
+                content: [{ type: 'text', text: MICROSOFT_BOILERPLATE }, image],
+            },
+            { role: 'user', content: 'describe it' },
+        ]);
+        // Image message merges with the following user text; image intact,
+        // boilerplate text gone.
+        assert.equal(sanitized.length, 1);
+        assert.deepEqual(sanitized[0].content, [
+            image,
+            { type: 'text', text: 'describe it' },
+        ]);
     });
 });

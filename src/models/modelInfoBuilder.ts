@@ -38,8 +38,12 @@ export function buildModelInfo(options: BuildModelInfoOptions): BuiltModelInfo {
     name: friendlyModelName(model.id),
     family: model.id.split(/[-_]/)[0] || model.id,
     version: '1.0',
-    maxInputTokens: totalContext,
+    // VS Code treats maxInputTokens + maxOutputTokens as the window it
+    // budgets against, so input is what remains after reserving output —
+    // exposing the full totalContext here overshoots by maxOutputTokens.
+    maxInputTokens: Math.max(1, totalContext - maxOutputTokens),
     maxOutputTokens,
+    isUserSelectable: true,
     capabilities: options.capabilities,
   };
   return { info, totalContext, hasServerReportedContext: serverContext !== undefined };

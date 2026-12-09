@@ -3,13 +3,17 @@
  * path surfaces. Extracted into a standalone module so it can be unit-tested
  * without pulling in the `vscode` runtime.
  */
+import { redactUrlsInText } from '../provider/configValidation';
 
 /**
  * Translate a raw fetch-models error message into something the user can act on.
  * Most common failures are easy to diagnose from the text alone — surface the
  * remediation inline so the user doesn't have to dig through the output panel.
  */
-export function diagnoseModelFetchError(message: string): string {
+export function diagnoseModelFetchError(rawMessage: string): string {
+  // The raw message embeds the configured URL; never echo userinfo or
+  // query credentials into the toast this feeds.
+  const message = redactUrlsInText(rawMessage);
   const lower = message.toLowerCase();
   // Check specific HTTP status codes first, since the wrapper text often
   // contains generic substrings like "failed to fetch" that would otherwise

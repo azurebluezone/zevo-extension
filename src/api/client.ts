@@ -9,7 +9,7 @@ import {
 import { GatewayConfig } from '../config/gatewayConfig';
 import { contentForLog } from '../chat/jsonRepair';
 import { resolveActiveTransport, TransportTarget } from '../mission/transport';
-import { isValidServerUrl } from '../provider/configValidation';
+import { isValidServerUrl, redactUrlsInText } from '../provider/configValidation';
 import {
   AccumulatedToolCall,
   LegacyFunctionCall,
@@ -80,6 +80,15 @@ export interface GatewayStreamChunk {
   tool_calls: AccumulatedToolCall[];
   finished_tool_calls: AccumulatedToolCall[];
   usage?: OpenAIUsage;
+  /**
+   * Terminal finish_reason from the server ('stop', 'length',
+   * 'content_filter', 'tool_calls', …) when present (Phase 5). Carried
+   * through so a length/filter cutoff is surfaced to the user instead
+   * of looking like a clean completion.
+   */
+  finish_reason?: string;
+  /** Model refusal text (delta.refusal / message.refusal), when present. */
+  refusal?: string;
   /** Server-side verification metadata from the anti-dote chain. */
   verification?: {
     typeSafe?: boolean;
@@ -106,6 +115,7 @@ interface ParsedChunk {
     // Ollama's OpenAI-compatible endpoint streams thinking as `reasoning`
     // rather than `reasoning_content` (issue #59).
     reasoning?: string;
+    refusal?: string;
     tool_calls?: ToolCallDelta[];
     function_call?: LegacyFunctionCall;
   };
@@ -113,6 +123,7 @@ interface ParsedChunk {
     content?: string;
     reasoning_content?: string;
     reasoning?: string;
+    refusal?: string;
     text?: string;
     tool_calls?: ToolCallDelta[];
     function_call?: LegacyFunctionCall;
@@ -141,8 +152,8 @@ const DISCOVERY_PROBE_TIMEOUT_MS = 3000;
  */
 const DISCOVERY_SHOW_TIMEOUT_MS = 5000;
 
-const SSE_DATA_PREFIX = 'data: ';
-const SSE_DONE_LINE = 'data: [DONE]';
+const SSE_DATA_PREFIX = 'data:';
+const SSE_DONE_PAYLOAD = '[DONE]';
 const ERROR_PREFIX = 'Inference server reported an error mid-stream: ';
 
 /**
@@ -169,7 +180,9 @@ async function assertChatStreamResponseOk(response: Response): Promise<void> {
   if (response.ok && response.body) { return; }
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(`Chat completion failed: ${response.status} ${response.statusText} - ${errorText}`);
+    throw new Error(
+      redactUrlsInText(`Chat completion failed: ${response.status} ${response.statusText} - ${errorText}`)
+    );
   }
   throw new Error('Response body is null');
 }
@@ -182,14 +195,16 @@ async function assertChatStreamResponseOk(response: Response): Promise<void> {
  * "fetch failed".
  */
 export function describeFetchError(error: unknown): string {
+  // Fetch/server error text can echo the configured URL (userinfo or query
+  // credentials included); everything leaving through here is redacted.
   if (!(error instanceof Error)) {
-    return String(error);
+    return redactUrlsInText(String(error));
   }
   const cause = (error as { cause?: unknown }).cause;
   if (cause instanceof Error && cause.message && !error.message.includes(cause.message)) {
-    return `${error.message}: ${cause.message}`;
+    return redactUrlsInText(`${error.message}: ${cause.message}`);
   }
-  return error.message;
+  return redactUrlsInText(error.message);
 }
 
 /**
@@ -276,7 +291,7 @@ export class GatewayClient {
     }
 
     const message = lastError ? describeFetchError(lastError) : 'unknown error';
-    throw new Error(`Failed to connect to inference server at ${base}: ${message}`);
+    throw new Error(redactUrlsInText(`Failed to connect to inference server at ${base}: ${message}`));
   }
 
   /**
@@ -299,9 +314,9 @@ export class GatewayClient {
     }
 
     if (response.status === 404 && !isLast) {
-      // The configured URL can embed userinfo/query credentials, so it is
-      // only logged verbatim under verbose logging.
-      const where = this.config.verboseLogging ? ` at ${url}` : '';
+      // The configured URL can embed query credentials; it is logged only
+      // in redacted form, and only under verbose logging.
+      const where = this.config.verboseLogging ? ` at ${redactUrlsInText(url)}` : '';
       this.log(`Models endpoint not found${where}; checking the alternate API path on the same configured server.`);
       return undefined;
     }
@@ -310,7 +325,9 @@ export class GatewayClient {
     const truncated = bodyText.length > 200 ? bodyText.slice(0, 200) + '...' : bodyText;
     const suffix = truncated ? ' — ' + truncated : '';
     throw new Error(
-      `Failed to fetch models from ${url}: ${response.status} ${response.statusText}${suffix}`
+      redactUrlsInText(
+        `Failed to fetch models from ${url}: ${response.status} ${response.statusText}${suffix}`
+      )
     );
   }
 
@@ -394,25 +411,44 @@ export class GatewayClient {
     const decoder = new TextDecoder();
     let buffer = '';
 
-    while (true) {
-      if (cancellationToken.isCancellationRequested) {
-        reader.cancel();
-        return;
+    try {
+      while (true) {
+        if (cancellationToken.isCancellationRequested) {
+          return;
+        }
+
+        const { done, value } = await reader.read();
+        if (done) {
+          // Flush the decoder and any final unterminated line (Phase 5):
+          // a server that closes without a trailing newline used to lose
+          // its last chunk — often the finish/usage frame.
+          buffer += decoder.decode();
+          if (buffer.trim()) {
+            const result = this.processSSELine(buffer, accumulator);
+            if (result && result !== 'done') { yield result; }
+          }
+          return;
+        }
+
+        resetInactivity();
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const line of lines) {
+          const result = this.processSSELine(line, accumulator);
+          // [DONE] ends the stream: stop reading even if the server
+          // keeps the connection open (finally cancels the reader).
+          if (result === 'done') { return; }
+          if (result) { yield result; }
+        }
       }
-
-      const { done, value } = await reader.read();
-      if (done) { return; }
-
-      resetInactivity();
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-
-      for (const line of lines) {
-        const result = this.processSSELine(line, accumulator);
-        if (result) { yield result; }
-      }
+    } finally {
+      // Release the connection on every exit path — completion, [DONE],
+      // cancellation, consumer break, or throw. Cancelling an already
+      // finished reader is a no-op.
+      void reader.cancel().catch(() => undefined);
     }
   }
 
@@ -447,17 +483,25 @@ export class GatewayClient {
   }
 
   /**
-   * Process one SSE line. Returns a chunk to yield, or null if there's
-   * nothing to emit. Throws if the server sent an inline error payload —
-   * the caller can then surface a real error instead of an empty stream.
+   * Process one SSE line. Returns a chunk to yield, 'done' for the
+   * `[DONE]` sentinel, or null if there's nothing to emit. Throws if the
+   * server sent an inline error payload — the caller can then surface a
+   * real error instead of an empty stream.
    */
-  private processSSELine(line: string, accumulator: ToolCallAccumulator): GatewayStreamChunk | null {
+  private processSSELine(
+    line: string,
+    accumulator: ToolCallAccumulator
+  ): GatewayStreamChunk | 'done' | null {
     const trimmed = line.trim();
-    if (trimmed === '' || trimmed === SSE_DONE_LINE) { return null; }
+    if (trimmed === '') { return null; }
     if (trimmed.startsWith('event:')) { return null; }
     if (!trimmed.startsWith(SSE_DATA_PREFIX)) { return null; }
 
-    const data = trimmed.slice(SSE_DATA_PREFIX.length);
+    // SSE allows `data:` with or without one following space; some servers
+    // omit it (`data:{...}`, `data:[DONE]`). Strip at most one space.
+    let data = trimmed.slice(SSE_DATA_PREFIX.length);
+    if (data.startsWith(' ')) { data = data.slice(1); }
+    if (data === SSE_DONE_PAYLOAD) { return 'done'; }
 
     let parsed: unknown;
     try {
@@ -512,24 +556,47 @@ export class GatewayClient {
       id: typeof obj.id === 'string' ? obj.id : undefined,
     };
 
+    // Terminal metadata rides along on whichever chunk carries it, so
+    // length/content_filter/refusal reach the streamer (Phase 5).
+    const terminal = {
+      ...(chunk.finishReason ? { finish_reason: chunk.finishReason } : {}),
+    };
     if (chunk.delta) {
-      const { content, reasoningContent, finishedToolCalls } = this.applyDeltaChoice(chunk, accumulator);
+      const { content, reasoningContent, finishedToolCalls, refusal } =
+        this.applyDeltaChoice(chunk, accumulator);
       return {
         content,
         reasoning_content: reasoningContent,
         tool_calls: [],
         finished_tool_calls: finishedToolCalls,
         ...(usage ? { usage } : {}),
+        ...terminal,
+        ...(refusal ? { refusal } : {}),
       };
     }
     if (chunk.message) {
-      const { content, reasoningContent, finishedToolCalls } = this.applyMessageChoice(chunk, accumulator);
+      const { content, reasoningContent, finishedToolCalls, refusal } =
+        this.applyMessageChoice(chunk, accumulator);
       return {
         content,
         reasoning_content: reasoningContent,
         tool_calls: [],
         finished_tool_calls: finishedToolCalls,
         ...(usage ? { usage } : {}),
+        ...terminal,
+        ...(refusal ? { refusal } : {}),
+      };
+    }
+    // A bare finish frame (no delta/message) still matters when it says
+    // the answer was cut off or filtered.
+    if (chunk.finishReason && chunk.finishReason !== 'stop') {
+      return {
+        content: '',
+        reasoning_content: '',
+        tool_calls: [],
+        finished_tool_calls: [],
+        ...(usage ? { usage } : {}),
+        ...terminal,
       };
     }
     return null;
@@ -538,7 +605,12 @@ export class GatewayClient {
   private applyDeltaChoice(
     parsed: ParsedChunk,
     accumulator: ToolCallAccumulator
-  ): { content: string; reasoningContent: string; finishedToolCalls: AccumulatedToolCall[] } {
+  ): {
+    content: string;
+    reasoningContent: string;
+    finishedToolCalls: AccumulatedToolCall[];
+    refusal: string;
+  } {
     const delta = parsed.delta!;
     const finishedToolCalls: AccumulatedToolCall[] = [];
 
@@ -560,13 +632,19 @@ export class GatewayClient {
       content: delta.content ?? '',
       reasoningContent: delta.reasoning_content ?? delta.reasoning ?? '',
       finishedToolCalls,
+      refusal: delta.refusal ?? '',
     };
   }
 
   private applyMessageChoice(
     parsed: ParsedChunk,
     accumulator: ToolCallAccumulator
-  ): { content: string; reasoningContent: string; finishedToolCalls: AccumulatedToolCall[] } {
+  ): {
+    content: string;
+    reasoningContent: string;
+    finishedToolCalls: AccumulatedToolCall[];
+    refusal: string;
+  } {
     const message = parsed.message!;
     const finishedToolCalls: AccumulatedToolCall[] = [];
 
@@ -585,6 +663,7 @@ export class GatewayClient {
       content: message.content ?? message.text ?? '',
       reasoningContent: message.reasoning_content ?? message.reasoning ?? '',
       finishedToolCalls,
+      refusal: message.refusal ?? '',
     };
   }
 
@@ -616,7 +695,7 @@ export class GatewayClient {
       const truncated = bodyText.length > 200 ? bodyText.slice(0, 200) + '...' : bodyText;
       const suffix = truncated ? ' — ' + truncated : '';
       throw new CompletionHttpError(
-        `Completion failed: ${response.status} ${response.statusText}${suffix}`,
+        redactUrlsInText(`Completion failed: ${response.status} ${response.statusText}${suffix}`),
         response.status,
         bodyText
       );

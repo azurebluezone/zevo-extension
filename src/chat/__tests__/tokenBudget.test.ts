@@ -29,9 +29,10 @@ describe('estimateMessageTokens', () => {
   });
 
   test('handles array content', () => {
+    // Phase 5 (NOT RUN): text parts count their text, not the JSON
+    // envelope around them. 'hi' = 2 ASCII chars -> ceil(2/4) = 1.
     const msg = { content: [{ type: 'text', text: 'hi' }] };
-    const serialized = JSON.stringify(msg.content);
-    assert.equal(estimateMessageTokens(msg), Math.ceil(serialized.length / 4));
+    assert.equal(estimateMessageTokens(msg), 1);
   });
 
   test('adds tool_calls contribution', () => {
@@ -56,8 +57,10 @@ describe('buildInputText', () => {
   });
 
   test('serializes array content', () => {
+    // Phase 5 (NOT RUN): text parts contribute their text; image parts
+    // an '[image]' marker, never base64.
     const messages = [{ content: [{ type: 'text', text: 'x' }] }];
-    assert.equal(buildInputText(messages), JSON.stringify(messages[0].content));
+    assert.equal(buildInputText(messages), 'x');
   });
 
   test('appends tool_calls to message text', () => {
@@ -248,5 +251,64 @@ describe('calculateMaxInputTokens', () => {
     });
 
     assert.equal(safeOutput, configuredMaxOutput);
+  });
+});
+
+// Phase 5 tests below — written as text, NOT RUN (no execution on
+// Muse's machine); run via the repo test suite.
+describe('script-aware estimation (Phase 5, NOT RUN)', () => {
+  test('Bengali counts ~1.5 chars/token, not char/4', () => {
+    // 'বাংলা' = 5 code points -> ceil(5 / 1.5) = 4 (char/4 would say 2)
+    assert.equal(estimateTextTokens('বাংলা'), 4);
+    assert.ok(estimateTextTokens('বাংলা ভাষা') > estimateTextTokens('bangla bhasa'));
+  });
+
+  test('CJK counts ~1 token/char and emoji ~2 each', () => {
+    assert.equal(estimateTextTokens('你好世界'), 4);
+    assert.equal(estimateTextTokens('😀😀'), 4);
+  });
+
+  test('ASCII behaviour is unchanged', () => {
+    assert.equal(estimateTextTokens('a'.repeat(400)), 100);
+  });
+
+  test('image parts charge the fixed allowance, never the base64 length', () => {
+    const msg = {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'look' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,' + 'A'.repeat(100000) } },
+      ],
+    };
+    // 800 allowance + 1 for 'look'
+    assert.equal(estimateMessageTokens(msg), 801);
+    assert.ok(!buildInputText([msg]).includes('AAAA'));
+    assert.ok(buildInputText([msg]).includes('[image]'));
+  });
+});
+
+describe('truncateMessagesToFit latest-user protection (Phase 5, NOT RUN)', () => {
+  test('never drops the latest user message; truncates it head+tail instead', () => {
+    const messages = [
+      { role: 'system', content: 'sys' },
+      { role: 'assistant', content: 'a'.repeat(400) },
+      { role: 'user', content: 'HEAD' + 'x'.repeat(400) + 'TAIL' },
+    ];
+    const result = truncateMessagesToFit(messages, 50);
+    const last = result[result.length - 1];
+    assert.equal(last.role, 'user');
+    assert.ok(String(last.content).startsWith('HEAD'));
+    assert.ok(String(last.content).endsWith('TAIL'));
+    assert.ok(String(last.content).includes('[truncated]'));
+    assert.ok(estimateMessageTokens(last) <= 49);
+  });
+
+  test('a lone oversized user message is truncated, not dropped', () => {
+    const result = truncateMessagesToFit(
+      [{ role: 'user', content: 'y'.repeat(1000) }],
+      20
+    );
+    assert.equal(result.length, 1);
+    assert.ok(String(result[0].content).includes('[truncated]'));
   });
 });

@@ -1,7 +1,7 @@
 {
   "name": "zombiecoder-mission-barisal",
   "displayName": "ZombieCoder",
-  "description": "Bring your configured OpenAI-compatible inference backend to VS Code Chat, with extension-managed project context, tool calling and response validation.",
+  "description": "Bring your configured OpenAI-compatible inference backend to VS Code Chat, with extension-managed project context, tool calling and advisory log-only response checks.",
   "version": "2.0.0",
   "author": "Sahon Srabon (Developer Zone)",
   "publisher": "zombiecoder",
@@ -54,7 +54,14 @@
       "supported": "limited",
       "description": "In Restricted Mode the workspace cannot choose the inference server: 'serverUrl' from workspace settings is ignored, so a cloned repository cannot redirect the API key, custom headers, or chat content to a host it picked. Set the server URL in User settings, or trust the workspace and confirm the host when prompted.",
       "restrictedConfigurations": [
-        "zombiecoder.mission-barisal.serverUrl"
+        "zombiecoder.mission-barisal.serverUrl",
+        "zombiecoder.mission-barisal.enableTextToolCallDetection",
+        "zombiecoder.mission-barisal.verboseLogging",
+        "zombiecoder.mission-barisal.enableInlineCompletion",
+        "zombiecoder.mission-barisal.extraModelOptions",
+        "zombiecoder.mission-barisal.perModelOptions",
+        "zombiecoder.mission-barisal.apiKey",
+        "zombiecoder.mission-barisal.customHeaders"
       ]
     }
   },
@@ -138,7 +145,7 @@
         },
         "zombiecoder.mission-barisal.defaultMaxTokens": {
           "type": "number",
-          "default": 262144,
+          "default": 32768,
           "description": "Fallback context window size (input tokens) when the server does not report it",
           "order": 4
         },

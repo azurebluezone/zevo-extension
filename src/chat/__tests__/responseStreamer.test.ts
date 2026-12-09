@@ -357,3 +357,48 @@ describe('isEmptyStreamResult', () => {
     );
   });
 });
+
+// Phase 5 tests below — written as text, NOT RUN.
+describe('terminal finish_reason / refusal notes (Phase 5, NOT RUN)', () => {
+  test('finish_reason=length surfaces a visible Bengali note once', async () => {
+    const { reporter, events } = makeReporter();
+    await streamResponse({
+      chunks: iter([
+        { content: 'partial answer' },
+        { content: '', finish_reason: 'length' },
+        { content: '', finish_reason: 'length' },
+      ]),
+      reporter,
+      isCancelled: () => false,
+      resolveToolCallArgs: identityArgs,
+    });
+    const texts = events.filter((e) => e.kind === 'text').map((e) => e.value ?? '');
+    assert.equal(texts.filter((t) => t.includes('finish_reason=length')).length, 1);
+  });
+
+  test('finish_reason=content_filter surfaces a visible note', async () => {
+    const { reporter, events } = makeReporter();
+    await streamResponse({
+      chunks: iter([{ content: '', finish_reason: 'content_filter' }]),
+      reporter,
+      isCancelled: () => false,
+      resolveToolCallArgs: identityArgs,
+    });
+    const texts = events.filter((e) => e.kind === 'text').map((e) => e.value ?? '');
+    assert.ok(texts.some((t) => t.includes('content_filter')));
+  });
+
+  test('refusal text is shown with a note, not swallowed', async () => {
+    const { reporter, events } = makeReporter();
+    const stats = await streamResponse({
+      chunks: iter([{ content: '', refusal: 'I cannot help with that.' }]),
+      reporter,
+      isCancelled: () => false,
+      resolveToolCallArgs: identityArgs,
+    });
+    const texts = events.filter((e) => e.kind === 'text').map((e) => e.value ?? '');
+    assert.ok(texts.some((t) => t.includes('refusal')));
+    assert.ok(texts.some((t) => t.includes('I cannot help with that.')));
+    assert.ok(stats.totalContentLength > 0);
+  });
+});

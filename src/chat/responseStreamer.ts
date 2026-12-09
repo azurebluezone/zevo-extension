@@ -38,6 +38,10 @@ export interface StreamChunk {
   reasoning_content?: string;
   finished_tool_calls?: Array<{ id: string; name: string; arguments: string }>;
   usage?: OpenAIUsage;
+  /** Terminal finish_reason ('length', 'content_filter', …), Phase 5. */
+  finish_reason?: string;
+  /** Model refusal text fragment, Phase 5. */
+  refusal?: string;
 }
 
 export interface StreamStats {
@@ -62,6 +66,8 @@ export interface StreamStats {
   autoToolCallsDetected?: boolean;
   /** Tool calls blocked by the phase allowlist and never dispatched. */
   deniedToolCalls?: number;
+  /** A length/content_filter/refusal note was already shown this stream. */
+  terminalNoteShown?: boolean;
 }
 
 export interface StreamResponseParams {
@@ -204,6 +210,32 @@ function processStreamChunk(
       stats.totalToolCalls++;
       reporter.reportToolCall(toolCall.id, toolCall.name, args);
     }
+  }
+
+  // Refusal / cutoff surfacing (Phase 5): never let length,
+  // content_filter, or a refusal look like a clean completion. One
+  // Bengali note per stream; refusal text itself is shown verbatim.
+  if (chunk.refusal) {
+    if (!stats.terminalNoteShown) {
+      stats.terminalNoteShown = true;
+      stats.totalTextParts++;
+      reporter.reportText('\n[ZombieCoder] মডেল এই অনুরোধে সাড়া দিতে অস্বীকার করেছে (refusal): ');
+    }
+    stats.totalContentLength += chunk.refusal.length;
+    stats.totalTextParts++;
+    reporter.reportText(chunk.refusal);
+  }
+  if (
+    (chunk.finish_reason === 'length' || chunk.finish_reason === 'content_filter') &&
+    !stats.terminalNoteShown
+  ) {
+    stats.terminalNoteShown = true;
+    stats.totalTextParts++;
+    reporter.reportText(
+      chunk.finish_reason === 'length'
+        ? '\n[ZombieCoder] উত্তরটা টোকেন সীমায় কেটে গেছে (finish_reason=length) — পুরোটা আসেনি, চালিয়ে যেতে বলুন।\n'
+        : '\n[ZombieCoder] সার্ভারের content filter উত্তরের বাকিটা আটকে দিয়েছে (finish_reason=content_filter)।\n'
+    );
   }
 
   if (chunk.usage && !stats.reportedUsage) {

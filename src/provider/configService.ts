@@ -41,11 +41,21 @@ let confirmationTimer: ReturnType<typeof setTimeout> | undefined;
 let lastPromptedOrigin: string | undefined;
 let onServerHostConfirmed: (() => void | Promise<void>) | undefined;
 
-/** Origin of a valid HTTP(S) server URL, or `undefined` for empty/invalid values. Never includes userinfo. */
+/**
+ * Origin of a valid HTTP(S) server URL, or `undefined` for empty/invalid
+ * values. Never includes userinfo — and a URL carrying userinfo is invalid
+ * (see `isValidServerUrl`), so it gets no origin and the trust gate in
+ * {@link ConfigService.load} blanks it instead of prompting to confirm it.
+ */
 export function serverOriginOf(serverUrl: string): string | undefined {
   try {
     const url = new URL(serverUrl.trim());
-    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !url.host) {
+    if (
+      (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+      !url.host ||
+      url.username ||
+      url.password
+    ) {
       return undefined;
     }
     return url.origin;

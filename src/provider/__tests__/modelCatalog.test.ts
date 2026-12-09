@@ -199,7 +199,11 @@ describe('ModelCatalog discovery integration', () => {
       }),
     });
     const { models } = await h.catalog.getOrFetchModels(fakeToken());
-    assert.equal(models[0].maxInputTokens, 65536);
+    // Phase 5 (NOT RUN): maxInputTokens = total - reserved output
+    // (65536 - 4096), and the model is user-selectable in the picker.
+    assert.equal(models[0].maxInputTokens, 61440);
+    assert.equal(models[0].maxOutputTokens, 4096);
+    assert.equal(models[0].isUserSelectable, true);
     assert.equal(h.catalog.getContextForModel('a'), 65536);
   });
 

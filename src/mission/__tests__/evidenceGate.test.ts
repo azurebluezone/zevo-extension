@@ -200,3 +200,24 @@ describe('GatedStreamReporter — transparent streaming with evidence checks', (
         assert.equal(texts[0], 'src/foo.ts:10 has the answer. 5 tests pass.');
     });
 });
+
+// Phase 5 tests below — written as text, NOT RUN.
+describe('EvidenceGate Bengali claims (Phase 5, NOT RUN)', () => {
+    test('flags a Bengali completed-action claim with no evidence', () => {
+        const gate = new EvidenceGate();
+        for (const claim of ['ঠিক করেছি', 'করে দিয়েছি', 'পরিবর্তন করেছি', 'যোগ করেছি']) {
+            const verdict = gate.evaluate(
+                `আমি ফাইলটা ${claim} এবং এখন সবকিছু ঠিকঠাক চলছে, কোনো সমস্যা নেই বললেই চলে।`
+            );
+            assert.equal(verdict.passed, false, claim);
+        }
+    });
+
+    test('Bengali claim with a file:line evidence marker passes', () => {
+        const gate = new EvidenceGate();
+        const verdict = gate.evaluate(
+            'আমি ফাইলটা ঠিক করেছি, দেখুন src/chat/tokenBudget.ts:42 লাইনে পরিবর্তনটা আছে।'
+        );
+        assert.equal(verdict.passed, true);
+    });
+});

@@ -26,7 +26,7 @@ ZombieCoder is a Visual Studio Code language-model provider that connects Copilo
 3. Set an API key if the server requires one. The key is held in VS Code SecretStorage.
 4. In Copilot Chat, open the model picker, manage providers, and select **ZombieCoder**.
 
-The extension uses only the configured `serverUrl` for model, chat, discovery, and optional MCP requests. The extension owns prompt sanitation, ZombieCoder persona, local SSOT/syllabus/memory, workspace context, and response validation. Workspace paths and session identifiers are not sent as backend-specific chat fields, and no workspace registration or directory-selection command is used. If the server cannot be reached, the extension reports the connection error rather than trying a different host. HTTPS uses the VS Code host's standard TLS stack; configure any required network proxy in the environment hosting VS Code. Set the URL in User or Workspace settings; the Configure Server command can help enter it.
+The extension uses only the configured `serverUrl` for model, chat, discovery, and optional MCP requests. The extension owns prompt sanitation, ZombieCoder persona, local SSOT/syllabus/memory, workspace context, and advisory log-only evidence checks on responses (response text streams immediately and unchanged; claims without evidence markers are only logged, never withheld or rewritten). Workspace paths and session identifiers are not sent as backend-specific chat fields, and no workspace registration or directory-selection command is used. If the server cannot be reached, the extension reports the connection error rather than trying a different host. HTTPS uses the VS Code host's standard TLS stack; configure any required network proxy in the environment hosting VS Code. Set the URL in User or Workspace settings; the Configure Server command can help enter it.
 
 ## Settings
 
@@ -34,7 +34,7 @@ The extension uses only the configured `serverUrl` for model, chat, discovery, a
 |---|---:|---|
 | `serverUrl` | empty | Required HTTP(S) URL. No request is sent until configured. |
 | `requestTimeout` | `300000` | Request timeout in milliseconds. |
-| `defaultMaxTokens` | `262144` | Fallback model context size when the server provides none. |
+| `defaultMaxTokens` | `32768` | Fallback model context size when the server provides none. |
 | `defaultMaxOutputTokens` | `4096` | Default maximum output size. |
 | `enableImageInput` | `true` | Allow image input for models that support it. |
 | `enableToolCalling` | `true` | Allow Copilot tools to be sent to compatible models. |
@@ -50,7 +50,7 @@ For the full configuration reference, see `docs/usage/configuration.md`; connect
 
 ## Known issues
 
-See `docs/development/known-issues.md` for the open audit findings, their evidence, and the planned fixes.
+See `docs/development/known-issues.md` for the current audit findings, their evidence, and the planned fixes.
 
 ## Development
 

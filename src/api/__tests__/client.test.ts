@@ -279,4 +279,23 @@ describe('streamChatCompletion reasoning field handling (issue #59)', () => {
     ]);
     assert.deepEqual(reasoning, ['thought']);
   });
+
+  // Phase 4 SSE spacing tests. Written 2026-12-09 as text; NOT RUN on the
+  // Muse machine (execution-risk constraint) — run on Sahon's machine.
+  test('accepts `data:` with no space after the colon', async () => {
+    const reasoning = await collectReasoning([
+      'data:{"choices":[{"delta":{"reasoning":"no-space"}}]}',
+      'data:[DONE]',
+    ]);
+    assert.deepEqual(reasoning, ['no-space']);
+  });
+
+  test('accepts mixed spaced and unspaced `data:` lines in one stream', async () => {
+    const reasoning = await collectReasoning([
+      'data: {"choices":[{"delta":{"reasoning":"spaced"}}]}',
+      'data:{"choices":[{"delta":{"reasoning":"unspaced"}}]}',
+      'data: [DONE]',
+    ]);
+    assert.deepEqual(reasoning, ['spaced', 'unspaced']);
+  });
 });

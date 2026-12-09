@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   MAX_REQUEST_TIMEOUT_MS,
+  isValidServerUrl,
+  redactUrlForDisplay,
+  redactUrlsInText,
   validateGatewayConfig,
 } from '../configValidation';
 import { GatewayConfig } from '../../config/gatewayConfig';
@@ -111,5 +114,71 @@ describe('validateGatewayConfig', () => {
       issues.map((i) => i.kind).sort(),
       ['invalidRequestTimeout', 'invalidServerUrl', 'outputTokensAdjusted']
     );
+  });
+});
+
+// Phase 4 URL-credential tests. Written 2026-12-09 as text; NOT RUN on the
+// Muse machine (execution-risk constraint) — run on Sahon's machine.
+describe('isValidServerUrl userinfo rejection', () => {
+  test('rejects URLs with embedded userinfo', () => {
+    assert.equal(isValidServerUrl('https://user:pass@inference.example.test'), false);
+    assert.equal(isValidServerUrl('https://user@inference.example.test'), false);
+    assert.equal(isValidServerUrl('http://:pass@inference.example.test:8000/v1'), false);
+  });
+
+  test('still accepts plain HTTP(S) URLs', () => {
+    assert.equal(isValidServerUrl('https://inference.example.test'), true);
+    assert.equal(isValidServerUrl('http://127.0.0.1:11434/v1'), true);
+  });
+
+  test('invalidServerUrl issue carries only the redacted URL', () => {
+    const { config, issues } = validateGatewayConfig(
+      baseConfig({ serverUrl: 'https://user:pass@inference.example.test/?api_key=abc' })
+    );
+    // Raw setting is preserved (never silently replaced)…
+    assert.equal(config.serverUrl, 'https://user:pass@inference.example.test/?api_key=abc');
+    // …but the issue that gets logged/toasted is redacted.
+    assert.deepEqual(issues, [
+      { kind: 'invalidServerUrl', url: 'https://***@inference.example.test/?api_key=***' },
+    ]);
+  });
+});
+
+describe('redactUrlForDisplay', () => {
+  test('redacts userinfo and every query/fragment value', () => {
+    assert.equal(
+      redactUrlForDisplay('https://user:pass@host.example.test:8443/v1?api_key=abc&x=1#token=zzz'),
+      'https://***@host.example.test:8443/v1?api_key=***&x=***#token=***'
+    );
+  });
+
+  test('redacts query credentials without userinfo', () => {
+    assert.equal(
+      redactUrlForDisplay('https://host.example.test/v1?api_key=abc'),
+      'https://host.example.test/v1?api_key=***'
+    );
+  });
+
+  test('leaves credential-free URLs unchanged', () => {
+    assert.equal(redactUrlForDisplay('https://host.example.test/v1'), 'https://host.example.test/v1');
+    assert.equal(redactUrlForDisplay('not a url'), 'not a url');
+    assert.equal(redactUrlForDisplay(''), '');
+  });
+
+  test('scrubs userinfo patterns in unparseable values', () => {
+    assert.equal(redactUrlForDisplay('https://user:pass@'), 'https://***@');
+  });
+});
+
+describe('redactUrlsInText', () => {
+  test('redacts URLs embedded in an error message, keeping punctuation', () => {
+    assert.equal(
+      redactUrlsInText('Failed at https://user:pass@host.example.test/v1/models?key=abc: 404'),
+      'Failed at https://***@host.example.test/v1/models?key=***: 404'
+    );
+  });
+
+  test('leaves text without URLs unchanged', () => {
+    assert.equal(redactUrlsInText('fetch failed: ECONNREFUSED'), 'fetch failed: ECONNREFUSED');
   });
 });

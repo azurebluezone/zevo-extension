@@ -68,6 +68,15 @@ export interface McpConnectorDeps {
      * explicitly entered build). Injectable for tests.
      */
     getPhase?: () => AgentPhase;
+    /**
+     * Auth headers for MCP requests (Phase 5), mirroring the chat
+     * headers: the provider wires this to buildHeaders(apiKey,
+     * customHeaders) so an authenticated MCP endpoint on the same
+     * configured server receives the same credentials as chat traffic.
+     * Content-Type/Accept/session headers are set by the connector and
+     * win over anything returned here.
+     */
+    getHeaders?: () => Record<string, string>;
 }
 
 export interface McpSyncResult {
@@ -188,10 +197,29 @@ export function detectNewTools(
     return current.filter((t) => !known.has(t.name));
 }
 
+/** JSON-RPC response envelope as read off the wire (JSON or SSE-framed). */
+interface JsonRpcResponse {
+    id?: number | string | null;
+    result?: unknown;
+    error?: { code?: number; message?: string };
+}
+
+const MCP_ACCEPT = 'application/json, text/event-stream';
+/** Bound tools/list pagination so a looping nextCursor cannot hang sync. */
+const MAX_TOOLS_LIST_PAGES = 50;
+
 export class McpConnector {
     private tools: McpToolDefinition[] = [];
     private lastSyncResult?: McpSyncResult;
     private readonly fetchImpl: typeof fetch;
+    /** Monotonic JSON-RPC request id (Phase 5: was hardcoded to 1). */
+    private nextRequestId = 1;
+    /** MCP endpoint the initialize handshake completed against, if any. */
+    private initializedUrl?: string;
+    /** Server-issued session id to echo as Mcp-Session-Id, when given. */
+    private sessionId?: string;
+    /** Protocol version the server negotiated in initialize, when given. */
+    private negotiatedProtocolVersion?: string;
 
     constructor(private readonly deps: McpConnectorDeps) {
         this.fetchImpl = deps.fetchImpl ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
@@ -274,41 +302,145 @@ export class McpConnector {
         return this.httpMcpCall(mcpUrl, name, args, timeoutMs);
     }
 
+    /** Headers for one MCP POST: auth (deps) under connector-owned fields. */
+    private mcpHeaders(): Record<string, string> {
+        const headers: Record<string, string> = {
+            ...(this.deps.getHeaders?.() ?? {}),
+            'Content-Type': 'application/json',
+            // Streamable-HTTP MCP servers may answer with SSE framing;
+            // without this Accept they are entitled to refuse (406).
+            Accept: MCP_ACCEPT,
+        };
+        if (this.sessionId) {
+            headers['Mcp-Session-Id'] = this.sessionId;
+        }
+        if (this.negotiatedProtocolVersion) {
+            headers['MCP-Protocol-Version'] = this.negotiatedProtocolVersion;
+        }
+        return headers;
+    }
+
+    /**
+     * POST one JSON-RPC request and read its response, whether the server
+     * framed it as plain JSON or as an SSE stream (`data:` lines, matched
+     * by request id; server notifications in the stream are skipped).
+     * Throws on HTTP failure and on a JSON-RPC error object.
+     */
+    private async jsonRpcRequest(
+        mcpUrl: string,
+        method: string,
+        params: Record<string, unknown>,
+        timeoutMs?: number
+    ): Promise<unknown> {
+        const id = this.nextRequestId++;
+        const controller = timeoutMs ? new AbortController() : undefined;
+        const timer = timeoutMs
+            ? setTimeout(() => controller?.abort(), timeoutMs)
+            : undefined;
+        try {
+            const response = await this.fetchImpl(mcpUrl, {
+                method: 'POST',
+                redirect: 'manual',
+                headers: this.mcpHeaders(),
+                body: JSON.stringify({
+                    jsonrpc: MCP_JSON_RPC_VERSION,
+                    id,
+                    method,
+                    params,
+                }),
+                ...(controller ? { signal: controller.signal } : {}),
+            });
+            const sessionId = response.headers.get('mcp-session-id');
+            if (sessionId) {
+                this.sessionId = sessionId;
+            }
+            if (!response.ok) {
+                throw new Error(`MCP ${method} failed with HTTP ${response.status}`);
+            }
+            const payload = parseJsonRpcBody(await response.text(), id);
+            if (payload?.error) {
+                throw new Error(
+                    `MCP ${method} error: ${payload.error.message ?? 'unknown error'}`
+                );
+            }
+            return payload?.result;
+        } finally {
+            if (timer) { clearTimeout(timer); }
+        }
+    }
+
+    /**
+     * Legacy initialize handshake (Phase 5), contained in this connector:
+     * `initialize` → capture Mcp-Session-Id + negotiated protocolVersion →
+     * `notifications/initialized`. Runs once per endpoint URL. A server
+     * that rejects initialize (older stateless MCP that only ever spoke
+     * tools/list) is not fatal: log it and continue session-less, exactly
+     * as before this phase.
+     */
+    private async ensureInitialized(mcpUrl: string): Promise<void> {
+        if (this.initializedUrl === mcpUrl) {
+            return;
+        }
+        // New endpoint: any previous session belongs to the old one.
+        this.sessionId = undefined;
+        this.negotiatedProtocolVersion = undefined;
+        try {
+            const result = await this.jsonRpcRequest(mcpUrl, 'initialize', {
+                protocolVersion: MCP_PROTOCOL_VERSION,
+                capabilities: {},
+                clientInfo: { name: 'zombiecoder', version: '2.0.0' },
+            }) as { protocolVersion?: unknown } | undefined;
+            if (typeof result?.protocolVersion === 'string') {
+                this.negotiatedProtocolVersion = result.protocolVersion;
+            }
+            // Fire-and-forget notification: no id, no response expected
+            // (202/204/empty). Failure here does not undo initialize.
+            try {
+                await this.fetchImpl(mcpUrl, {
+                    method: 'POST',
+                    redirect: 'manual',
+                    headers: this.mcpHeaders(),
+                    body: JSON.stringify({
+                        jsonrpc: MCP_JSON_RPC_VERSION,
+                        method: 'notifications/initialized',
+                    }),
+                });
+            } catch (error) {
+                this.deps.log(
+                    `MCP notifications/initialized failed (continuing): ${
+                        error instanceof Error ? error.message : String(error)}`
+                );
+            }
+        } catch (error) {
+            this.deps.log(
+                `MCP initialize not accepted (continuing session-less): ${
+                    error instanceof Error ? error.message : String(error)}`
+            );
+            this.sessionId = undefined;
+            this.negotiatedProtocolVersion = undefined;
+        }
+        this.initializedUrl = mcpUrl;
+    }
+
     private async httpMcpCall(
         mcpUrl: string,
         name: string,
         args: Record<string, unknown>,
         timeoutMs: number
     ): Promise<unknown> {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        try {
-            const response = await this.fetchImpl(mcpUrl, {
-                method: 'POST',
-                redirect: 'manual',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    jsonrpc: MCP_JSON_RPC_VERSION,
-                    id: 1,
-                    method: 'tools/call',
-                    params: { name, arguments: args },
-                }),
-                signal: controller.signal,
-            });
-            if (!response.ok) {
-                throw new Error(`MCP tools/call failed with HTTP ${response.status}`);
-            }
-            const payload = (await response.json()) as {
-                result?: unknown;
-                error?: { message?: string };
-            };
-            if (payload?.error) {
-                throw new Error(`MCP tools/call error: ${payload.error.message ?? 'unknown error'}`);
-            }
-            return payload?.result;
-        } finally {
-            clearTimeout(timer);
+        await this.ensureInitialized(mcpUrl);
+        const result = await this.jsonRpcRequest(
+            mcpUrl,
+            'tools/call',
+            { name, arguments: args },
+            timeoutMs
+        ) as { isError?: unknown; content?: unknown } | undefined;
+        // A tool-level failure rides in result.isError, not the JSON-RPC
+        // error object — surface it instead of returning it as success.
+        if (result && result.isError === true) {
+            throw new Error(`MCP tool "${name}" returned an error: ${toolErrorText(result.content)}`);
         }
+        return result;
     }
 
 
@@ -350,42 +482,118 @@ export class McpConnector {
         return this.httpToolsList(mcpUrl);
     }
 
+    /**
+     * tools/list with cursor pagination. Params carry only the cursor —
+     * protocolVersion belongs to initialize, not here (Phase 5). A
+     * JSON-RPC error throws via jsonRpcRequest instead of silently
+     * yielding an empty tool list.
+     */
     private async httpToolsList(mcpUrl: string): Promise<unknown> {
-        const response = await this.fetchImpl(mcpUrl, {
-            method: 'POST',
-            redirect: 'manual',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(this.buildToolsListRequest()),
-        });
-        return this.parseToolsResponse(response);
-    }
-
-    private async parseToolsResponse(response: Response): Promise<unknown> {
-        if (!response.ok) {
-            throw new Error(`MCP tools/list failed with HTTP ${response.status}`);
+        await this.ensureInitialized(mcpUrl);
+        const rawTools: unknown[] = [];
+        let cursor: string | undefined;
+        for (let page = 0; page < MAX_TOOLS_LIST_PAGES; page++) {
+            const result = await this.jsonRpcRequest(
+                mcpUrl,
+                'tools/list',
+                cursor ? { cursor } : {}
+            ) as { tools?: unknown; nextCursor?: unknown } | undefined;
+            if (Array.isArray(result?.tools)) {
+                rawTools.push(...result.tools);
+            }
+            cursor = typeof result?.nextCursor === 'string' && result.nextCursor
+                ? result.nextCursor
+                : undefined;
+            if (!cursor) {
+                return rawTools;
+            }
         }
-        const payload = (await response.json()) as {
-            result?: { tools?: unknown };
-        };
-        return payload?.result?.tools;
+        this.deps.log(
+            `MCP tools/list pagination stopped at ${MAX_TOOLS_LIST_PAGES} pages ` +
+            '(nextCursor kept coming); returning tools collected so far'
+        );
+        return rawTools;
     }
+}
 
-    private buildToolsListRequest(): Record<string, unknown> {
-        return {
-            jsonrpc: MCP_JSON_RPC_VERSION,
-            id: 1,
-            method: 'tools/list',
-            params: {
-                protocolVersion: MCP_PROTOCOL_VERSION,
-            },
-        };
+/**
+ * Parse a JSON-RPC response body that may be plain JSON or SSE-framed.
+ * SSE events are separated by blank lines; each event's `data:` lines
+ * join with '\n'. The message whose id matches the request wins;
+ * notifications/requests from the server (no matching id) are skipped.
+ * Falls back to the last result/error-bearing message when no id matches
+ * (some servers answer with id null).
+ */
+function parseJsonRpcBody(body: string, requestId: number): JsonRpcResponse | undefined {
+    const trimmed = body.trim();
+    if (!trimmed) {
+        return undefined;
     }
+    const candidates: JsonRpcResponse[] = [];
+    const collect = (text: string): void => {
+        try {
+            const parsed = JSON.parse(text) as JsonRpcResponse;
+            if (parsed && typeof parsed === 'object') {
+                candidates.push(parsed);
+            }
+        } catch {
+            // Not a JSON message (heartbeat/comment); ignore.
+        }
+    };
+    if (/^(?:event|data|id|retry):/m.test(trimmed)) {
+        let dataLines: string[] = [];
+        const flush = (): void => {
+            if (dataLines.length > 0) {
+                collect(dataLines.join('\n'));
+                dataLines = [];
+            }
+        };
+        for (const line of trimmed.split(/\r?\n/)) {
+            if (line === '') {
+                flush();
+            } else if (line.startsWith('data:')) {
+                dataLines.push(line.slice('data:'.length).replace(/^ /, ''));
+            }
+        }
+        flush();
+    } else {
+        collect(trimmed);
+    }
+    return (
+        candidates.find((c) => c.id === requestId) ??
+        [...candidates].reverse().find((c) => 'result' in c || 'error' in c)
+    );
+}
+
+/** Human-readable text from an MCP tool result's content blocks. */
+function toolErrorText(content: unknown): string {
+    if (Array.isArray(content)) {
+        const texts = content
+            .map((block) =>
+                block && typeof block === 'object' &&
+                typeof (block as Record<string, unknown>).text === 'string'
+                    ? (block as Record<string, unknown>).text as string
+                    : ''
+            )
+            .filter(Boolean);
+        if (texts.length > 0) {
+            return texts.join('\n');
+        }
+    }
+    return 'unknown error';
 }
 
 function configuredMcpUrl(serverUrl: string): string | undefined {
     try {
         const parsed = new URL(serverUrl.trim());
-        if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+        if (
+            (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+            !parsed.hostname ||
+            parsed.username ||
+            parsed.password
+        ) {
+            // Userinfo in the server URL is rejected everywhere (see
+            // isValidServerUrl); MCP must not become the bypass.
             return undefined;
         }
         const base = serverUrl.trim().replace(/\/+$/, '').replace(/\/(?:openai\/)?v1$/i, '');

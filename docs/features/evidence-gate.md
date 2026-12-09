@@ -1,55 +1,69 @@
 # Evidence Gate
 
-The Evidence Gate is ZombieCoder's **response proof-checker** (implemented in
-`src/mission/evidenceGate.ts`). It reviews every agent/assistant response before
-it is handed back to the user and decides whether claims need proof.
+The Evidence Gate is ZombieCoder's **advisory response proof-checker**
+(implementation: `src/mission/evidenceGate.ts`). It reviews the text of an
+assistant response after it has streamed and logs whether claims carry evidence
+markers. It is **log-only**: it never buffers, delays, replaces, withholds, or
+rewrites model output.
 
 ## Why it exists
 
 ZombieCoder's core rule is: *"First Evidence, Then Conclusion. First Truth,
-Then Confidence."* An assistant that claims "I fixed the bug" without showing the
-fix is not useful — the gate ensures claims are backed by verifiable evidence:
-file references, line numbers, test output, or quoted code.
+Then Confidence."* An assistant that claims "I fixed the bug" without showing
+the fix is not useful. The gate records unsupported claims in the output log so
+the operator can see them; the user still receives the full response.
 
 ## How it works
 
-1. The gate scans the response text for **evidence markers**:
-   - file paths and `file:line` references
-   - backticked code / symbol names
-   - test output, error messages, or verbatim quotes
-   - numbers (token counts, durations, etc.)
+1. `GatedStreamReporter` forwards every text part to the user immediately while
+   collecting the response text for a final check. Thinking parts, tool calls,
+   and usage are forwarded immediately as well.
+2. When the stream completes, `flush()` evaluates the collected text and writes
+   one advisory log line: `Evidence check: PASSED (...)` or
+   `Evidence check: UNVERIFIED (...); streamed response was preserved.`
+3. Evidence markers include file paths and `file:line` references, backticked
+   code or symbols, test output, error messages, verbatim quotes, and numbers.
+4. Claim markers include English completed-action claims and Bengali forms such
+   as `ঠিক করেছি`, `করে দিয়েছি`, `পরিবর্তন করেছি`, and `যোগ করেছি`.
 
-2. It also scans for **claim markers** — phrases that assert a change happened:
-   - `I fixed / changed / added / removed / updated / implemented …`
-   - `the bug is / the root cause is / I found …`
-   - `cause / caused / breaks / broke / patched …`
+## Verdicts
 
-3. Decision logic:
+| Response type | Verdict | Effect on the response |
+| --- | --- | --- |
+| Explanatory / conversational, no claim | not flagged | none |
+| Claim + evidence marker | not flagged | none |
+| Claim + no evidence marker | UNVERIFIED | log entry only |
+| Response states it lacks proof | not flagged | none |
+| Empty or trivial text | not flagged | none |
 
-| Response type                              | Gate result                                    |
-| ------------------------------------------ | ---------------------------------------------- |
-| Explanatory / conversational (no claims)   | **Passes** — no evidence required.             |
-| Claim present + evidence present           | **Passes** — claim is proven.                  |
-| Claim present + no evidence                | **Blocked** — replaced with a truth message.   |
+`UNVERIFIED` is not a block. The response has already streamed unchanged; the
+verdict only explains why the gate flagged it in the log.
 
-## The "context empty" bug (fixed)
+## Streaming contract
 
-The original gate blocked **every** response that lacked evidence markers,
-including ordinary conversational replies. A legitimate 761-character answer was
-swapped for the `truthMessage()` ("The agent produced a response but provided no
-verifiable evidence…"), which made it look like the context was empty.
+- `reportText` forwards to the inner reporter immediately.
+- `reportThinking`, `reportThinkingDone`, `reportToolCall`, and `reportUsage`
+  forward immediately.
+- `flush()` only logs; it does not emit, replace, or retract a message.
+- There is no truth-message substitution path in the current implementation.
 
-**Fix:** claim markers were introduced. The gate now only demands evidence when a
-claim marker is present — explanatory text flows through untouched.
+## History
+
+The original gate blocked every response that lacked evidence markers and
+replaced it with a truth message, which produced the reported "context empty"
+bug. Claim scoping fixed the worst part; the contract is now explicitly
+advisory log-only. Older documentation described a "Blocked" result and a truth
+message that no longer exist and has been rewritten to match the code.
 
 ## Interaction with the empty-response retry
 
-When the model returns nothing at all (e.g. 71 tools + ~50K input tokens), the
-request handler retries once **without tools** before showing a diagnostic. The
-Evidence Gate never sees an empty stream — it only evaluates real text.
+When the model returns nothing at all, the request handler retries once
+**without tools** before showing a diagnostic. The Evidence Gate never sees an
+empty stream; it only evaluates text that was actually streamed.
 
-## Truth message
+## Verification
 
-When a claim is blocked, the user sees a message explaining that the response
-made claims without providing verifiable evidence, plus a reminder of Mission
-Barisal's evidence-first principle.
+`src/mission/__tests__/evidenceGate.test.ts` covers claim/evidence/truth cases,
+including Bengali claims. `src/chat/__tests__/responseStreamer.test.ts` covers
+the terminal finish/refusal notes. Live behavior against a configured
+inference server is `NOT_TESTED`.

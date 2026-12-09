@@ -1,3 +1,5 @@
+import { redactUrlsInText } from '../provider/configValidation';
+
 export type TransportKind = 'http';
 
 export interface TransportTarget {
@@ -17,7 +19,12 @@ export function parseServerUrl(rawUrl: string): TransportTarget {
     const value = rawUrl.trim();
     try {
         const parsed = new URL(value);
-        if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+        if (
+            (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+            parsed.hostname &&
+            !parsed.username &&
+            !parsed.password
+        ) {
             const baseUrl = value.replace(/\/+$/, '');
         return { kind: 'http', baseUrl: baseUrl.replace(/\/(?:openai\/)?v1$/i, '') };
         }
@@ -46,10 +53,10 @@ export async function probeTransport(
             redirect: 'manual',
             signal: controller.signal,
         });
-        logger(`Configured server ${target.baseUrl} responded with HTTP ${response.status}`);
+        logger(`Configured server ${redactUrlsInText(target.baseUrl)} responded with HTTP ${response.status}`);
         return true;
     } catch (error) {
-        logger(`Configured server ${target.baseUrl} is not reachable (${error instanceof Error ? error.message : String(error)})`);
+        logger(`Configured server ${redactUrlsInText(target.baseUrl)} is not reachable (${redactUrlsInText(error instanceof Error ? error.message : String(error))})`);
         return false;
     } finally {
         clearTimeout(timer);

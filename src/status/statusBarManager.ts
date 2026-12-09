@@ -3,6 +3,7 @@ import { RequestStateEvent } from '../provider/gatewayProvider';
 import { StatusBarState, renderStatusBar } from './statusBarRenderer';
 import { TokenUsage } from './sessionStats';
 import { extractHost } from './format';
+import { redactUrlsInText } from '../provider/configValidation';
 import { StatusSnapshot } from './statusSnapshot';
 import { renderStatusTooltipHtml } from './statusTooltip';
 
@@ -60,7 +61,9 @@ export class StatusBarManager implements vscode.Disposable {
 
   setError(errorMessage: string): void {
     this.cancelRespondedRevert();
-    this.state = { kind: 'error', host: this.host(), errorMessage };
+    // Error text can embed the configured URL; the bar/tooltip must never
+    // show userinfo or query credentials.
+    this.state = { kind: 'error', host: this.host(), errorMessage: redactUrlsInText(errorMessage) };
     this.render();
   }
 

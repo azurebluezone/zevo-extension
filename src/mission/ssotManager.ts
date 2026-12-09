@@ -442,6 +442,13 @@ export class SsotManager {
                 return merged.content;
             }
 
+            // Regenerate fires on every editor switch; when the merge
+            // reproduces the existing file byte-for-byte, skip the write
+            // (mtime churn / watcher noise) and the log line entirely.
+            if (existing !== null && merged.content === existing) {
+                return merged.content;
+            }
+
             writeFileAtomicSync(targetPath, merged.content);
             this.log(
                 `SSOT ${merged.action}: ${targetPath} (${merged.content.length} chars, ${projectInfo.type}/${projectInfo.language})`

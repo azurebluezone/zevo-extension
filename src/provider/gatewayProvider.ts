@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { GatewayClient } from '../api/client';
+import { buildHeaders, GatewayClient } from '../api/client';
 import { GatewayConfig } from '../config/gatewayConfig';
 import { MissionManager } from '../mission/missionManager';
 import { McpConnector } from '../mission/mcpConnector';
@@ -135,8 +135,10 @@ export class GatewayProvider
     usage?: TokenUsage;
   };
 
-  constructor(context: vscode.ExtensionContext) {
-    this.outputChannel = vscode.window.createOutputChannel('ZombieCoder');
+  constructor(context: vscode.ExtensionContext, outputChannel?: vscode.OutputChannel) {
+    // `activate` creates the channel so its own pre-provider log lines land
+    // in the same place; it is disposed via context.subscriptions below.
+    this.outputChannel = outputChannel ?? vscode.window.createOutputChannel('ZombieCoder');
     const log = (msg: string): void => this.outputChannel.appendLine(msg);
 
     this.secretsManager = new SecretsManager(context.secrets, {
@@ -152,9 +154,15 @@ export class GatewayProvider
     });
     this.config = this.configService.load();
 
-    // MCP uses the same user-configured server URL as model and chat requests.
+    // MCP uses the same user-configured server URL as model and chat requests,
+    // and (Phase 5) the same auth headers, resolved live so a key/header
+    // change applies without recreating the connector.
     this.mcpConnector = new McpConnector({
       log,
+      getHeaders: () => buildHeaders(
+        resolveApiKey(this.frameworkOverride, this.secretsManager.getCache().apiKey),
+        this.secretsManager.getCache().customHeaders
+      ),
       onNewTools: (tools) => {
         const names = tools.map((t) => t.name).join(', ');
         log(`MCP new tools detected (ছটকা টান): ${names}`);

@@ -2,6 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import type { CancellationToken } from 'vscode';
 import {
+  OLLAMA_NEGATIVE_CACHE_TTL_MS,
   OllamaDiscovery,
   OllamaDiscoveryClient,
   parseOllamaParameters,
@@ -211,5 +212,61 @@ describe('OllamaDiscovery', () => {
     // Next (uncancelled) call must re-probe rather than trust the aborted one.
     await discovery.enrichModel('a');
     assert.equal(counters.probes, 2);
+  });
+
+  // Phase 4 negative-cache TTL tests. Written 2026-12-09 as text; NOT RUN
+  // on the Muse machine (execution-risk constraint) — run on Sahon's machine.
+  test('negative detection expires after the TTL and re-probes', async () => {
+    let now = 1_000_000;
+    const options = { isOllama: false, showBody: { parameters: 'top_p 0.9' } as unknown };
+    const { client, counters } = fakeClient(options);
+    const discovery = new OllamaDiscovery({ client, log: () => undefined, now: () => now });
+    assert.equal(await discovery.enrichModel('a'), undefined);
+    now += OLLAMA_NEGATIVE_CACHE_TTL_MS - 1;
+    assert.equal(await discovery.enrichModel('a'), undefined);
+    assert.equal(counters.probes, 1);
+    // Server comes up as Ollama; after the TTL the verdict is re-probed.
+    options.isOllama = true;
+    now += 1;
+    const discovered = await discovery.enrichModel('a');
+    assert.equal(counters.probes, 2);
+    assert.equal(discovered?.samplerParams.top_p, 0.9);
+  });
+
+  test('positive detection stays cached past the TTL until reset()', async () => {
+    let now = 1_000_000;
+    const { client, counters } = fakeClient({
+      isOllama: true,
+      showBody: { parameters: 'top_p 0.9' },
+    });
+    const discovery = new OllamaDiscovery({ client, log: () => undefined, now: () => now });
+    await discovery.enrichModel('a');
+    now += OLLAMA_NEGATIVE_CACHE_TTL_MS * 10;
+    await discovery.enrichModel('a');
+    assert.equal(counters.probes, 1);
+    assert.equal(counters.shows, 1);
+  });
+
+  test('negative /api/show result expires after the TTL and is retried', async () => {
+    let now = 1_000_000;
+    const options: { isOllama: boolean; showBody?: unknown } = {
+      isOllama: true,
+      showBody: undefined,
+    };
+    const { client, counters } = fakeClient(options);
+    const discovery = new OllamaDiscovery({ client, log: () => undefined, now: () => now });
+    assert.equal(await discovery.enrichModel('a'), undefined);
+    now += OLLAMA_NEGATIVE_CACHE_TTL_MS - 1;
+    assert.equal(await discovery.enrichModel('a'), undefined);
+    assert.equal(counters.shows, 1);
+    options.showBody = { parameters: 'top_p 0.9' };
+    now += 1;
+    const discovered = await discovery.enrichModel('a');
+    assert.equal(counters.shows, 2);
+    assert.equal(discovered?.samplerParams.top_p, 0.9);
+    // The now-positive entry is cached past the TTL.
+    now += OLLAMA_NEGATIVE_CACHE_TTL_MS * 10;
+    await discovery.enrichModel('a');
+    assert.equal(counters.shows, 2);
   });
 });

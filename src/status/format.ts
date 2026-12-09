@@ -3,6 +3,7 @@
  * status snapshot: compact token counts and host extraction from server
  * URLs.
  */
+import { redactUrlsInText } from '../provider/configValidation';
 
 /**
  * Format an integer token count into a short label suitable for the bar.
@@ -30,16 +31,17 @@ export function formatTokenCount(n: number): string {
 }
 
 /**
- * Extract `host:port` from a server URL. Falls back to the raw string when the
- * URL is unparseable so a misconfigured server still shows something useful in
- * the bar rather than the literal word "invalid".
+ * Extract `host:port` from a server URL (`URL.host` never carries userinfo).
+ * Falls back to the redacted raw string when the URL is unparseable so a
+ * misconfigured server still shows something useful in the bar rather than
+ * the literal word "invalid" — without echoing embedded credentials.
  */
 export function extractHost(serverUrl: string): string {
   try {
     const parsed = new URL(serverUrl);
-    return parsed.host || serverUrl;
+    return parsed.host || redactUrlsInText(serverUrl);
   } catch {
-    return serverUrl;
+    return redactUrlsInText(serverUrl);
   }
 }
 

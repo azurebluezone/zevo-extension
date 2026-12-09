@@ -15,7 +15,12 @@
 import { StreamReporter } from '../chat/responseStreamer';
 
 export interface EvidenceVerdict {
-    /** True when the response contains at least one recognized evidence marker. */
+    /**
+     * True when the advisory check does not flag the response: it carries
+     * an evidence marker, is trivial, makes no claim, or states its own
+     * lack of proof. A `false` verdict is only logged — the response has
+     * already streamed and is never withheld or rewritten.
+     */
     passed: boolean;
     /** Evidence markers that were found (e.g. `src/foo.ts:12`, `424 pass`). */
     matched: string[];
@@ -58,7 +63,7 @@ const EVIDENCE_PATTERNS: RegExp[] = [
 
 /**
  * Patterns that count as the agent "telling the truth" — a confession passes
- * the gate because the response is honest about lacking proof.
+ * the advisory check because the response is honest about lacking proof.
  */
 const TRUTH_PATTERNS: RegExp[] = [
     /আমার কাছে প্রমাণ নেই/,
@@ -75,11 +80,11 @@ const TRUTH_PATTERNS: RegExp[] = [
 
 /**
  * Claim markers — statements that assert the agent DID something to code or
- * facts ("I fixed X", "the bug is Y"). A response that makes no such claim is
- * explanatory / conversational / instructional and is shown as-is; only
- * claim-heavy responses are required to carry evidence. This stops the gate
- * from hiding normal answers (the "context empty" complaint) while still
- * blocking fabricated "I changed this file" claims without proof.
+ * facts ("I fixed X", "the bug is Y"). Only claim-heavy responses without
+ * evidence markers are flagged, and flagging means a log entry only: the
+ * response streams to the user immediately either way, nothing is hidden,
+ * blocked, or replaced. Explanatory / conversational / instructional
+ * responses are not flagged at all.
  */
 const CLAIM_MARKERS: RegExp[] = [
     // "I fixed/changed/added/removed/updated/implemented/created/..."
@@ -91,9 +96,17 @@ const CLAIM_MARKERS: RegExp[] = [
     /\b(cause|caused|causing|breaks|broke|fixes|fixed|patched)\b/i,
     // "I can/will/could fix/solve/implement/add"
     /\b(i\s+(can|will|could)\s+(fix|solve|implement|add|remove|update|change))\b/i,
+    // Bengali completed-action claims: "ঠিক করেছি" (I fixed it),
+    // "করে দিয়েছি" (I have done it), "পরিবর্তন করেছি" (I changed it),
+    // "যোগ করেছি" (I added it). Without these, a Bengali claim with no
+    // evidence slipped past the gate as "explanatory".
+    /ঠিক করেছি|করে দিয়েছি|পরিবর্তন করেছি|যোগ করেছি/,
 ];
 
-/** Pure gate — decide whether a response may be shown. */
+/**
+ * Pure advisory check — produce a verdict for the log. It does not decide
+ * whether a response may be shown; callers stream the response regardless.
+ */
 export class EvidenceGate {
     private readonly minLength: number;
     private readonly patterns: RegExp[];
@@ -104,9 +117,11 @@ export class EvidenceGate {
     }
 
     public evaluate(text: string): EvidenceVerdict {
-        const trimmed = text.trim();
+        // NFC so Bengali claim/truth patterns match regardless of the
+        // normalization form the model emitted.
+        const trimmed = text.normalize('NFC').trim();
 
-        // Empty or trivial chatter is not a claim — always show it.
+        // Empty or trivial chatter is not a claim — never flagged.
         if (trimmed.length === 0 || trimmed.length < this.minLength) {
             return {
                 passed: true,
@@ -115,14 +130,15 @@ export class EvidenceGate {
             };
         }
 
-        // The agent already told the truth about lacking proof — show it.
+        // The agent already told the truth about lacking proof — not flagged.
         for (const truth of TRUTH_PATTERNS) {
             if (truth.test(trimmed)) {
                 return { passed: true, matched: [], reason: 'agent stated lack of proof' };
             }
         }
 
-        // First evidence marker wins the report; the response is proven.
+        // First evidence marker wins the report. A marker is not proof the
+        // claim is true — it only means the check does not flag it.
         for (const pattern of this.patterns) {
             const match = trimmed.match(pattern);
             if (match && match[0]) {
@@ -130,9 +146,9 @@ export class EvidenceGate {
             }
         }
 
-        // No claim markers → explanatory / conversational / instructional text.
-        // These are not assertions about code changes, so hiding them would
-        // make the chat feel empty (the very bug users reported). Show them.
+        // No claim markers → explanatory / conversational / instructional
+        // text. These are not assertions about code changes, so the check
+        // does not flag them (the response streams either way).
         const makesClaim = CLAIM_MARKERS.some((marker) => marker.test(trimmed));
         if (!makesClaim) {
             return {
