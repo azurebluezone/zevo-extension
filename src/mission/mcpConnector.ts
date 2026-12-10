@@ -290,8 +290,8 @@ export class McpConnector {
             throw new Error(
                 `MCP tool "${name}" is blocked in ${phase} phase ` +
                 (phase === 'plan'
-                    ? '(Vampire, read-only). Switch to build (Zombie) via ' +
-                      "'ZombieCoder: Set Agent Phase' to allow it."
+                    ? '(Vampire, read-only). Ask for the change directly to enter build ' +
+                      "(Zombie), or pin a phase via 'ZombieCoder: Set Agent Phase' to allow it."
                     : '(always-denied operation).')
             );
         }

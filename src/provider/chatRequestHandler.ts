@@ -6,8 +6,15 @@ import { summarizeUserPromptForMemory } from '../chat/requestSummary';
 import { buildChatRequest, OpenAIToolDefinition, ToolChoice } from '../api/requestBuilder';
 import { GatewayConfig } from '../config/gatewayConfig';
 import { buildSystemMessage } from '../mission/contextBuilder';
-import { getAgentPhase } from '../agent/agentPhase';
-import { isToolAllowed } from '../agent/toolPolicy';
+import { getAgentMode, getAgentPhase, resolveRequestPhase } from '../agent/agentPhase';
+import { readWorkspacePhasePersona, resolvePhasePersona } from '../agent/phasePersona';
+import { AgentPhase, isToolAllowed } from '../agent/toolPolicy';
+import {
+  builtinToolDefinitions,
+  isBuiltinTool,
+  summarizeBuiltinCall,
+} from '../agent/builtinTools';
+import { executeBuiltinTool } from '../agent/builtinExec';
 import { PERSONA_CORE_VERSION, personaCoreHash } from '../agent/personaCore';
 import { EvidenceGate, GatedStreamReporter } from '../mission/evidenceGate';
 import { MissionContext } from '../mission/missionManager';
@@ -25,7 +32,7 @@ import {
 } from '../chat/tokenBudget';
 import { contentForLog, tryRepairJson } from '../chat/jsonRepair';
 import {
-  selectToolsByScore,
+  selectToolsForPhase,
   shouldDisableToolsForModel,
   tokenizeToolSelectionPrompt,
 } from '../chat/toolSelection';
@@ -56,6 +63,20 @@ const MAX_TOOL_DESCRIPTION_LOG_LENGTH = 100;
  */
 const MAX_TOOLS_PER_REQUEST = 12;
 const MIN_TOOLS_PER_REQUEST = 4;
+
+/**
+ * How many internal tool rounds one chat request may run before the model
+ * must answer. Each round is one backend call after the extension executed
+ * the model's own tool calls (read/write/patch/grep/shell). Kept small so a
+ * looping model cannot burn the context window.
+ */
+const MAX_INTERNAL_TOOL_ROUNDS = 6;
+
+interface InternalToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
 
 /**
  * Tools whose NAMES match these patterns are always kept regardless of
@@ -116,6 +137,12 @@ function extractUserPrompt(
 /** Return `value` when it's a finite number, else `undefined`. */
 function pickNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** First line of a tool result, capped, for the chat status line. */
+function firstLine(text: string): string {
+  const line = text.split('\n')[0] ?? '';
+  return line.length > 200 ? `${line.slice(0, 200)}...` : line;
 }
 
 /**
@@ -214,6 +241,9 @@ interface ChatRequestHandlerDeps {
  * sizes, cached model data) lives in the {@link ModelCatalog}.
  */
 export class ChatRequestHandler {
+  /** Last phase surfaced to the user, so the switch note is emitted once. */
+  private lastReportedPhase?: AgentPhase;
+
   constructor(private readonly deps: ChatRequestHandlerDeps) { }
 
   /**
@@ -228,7 +258,8 @@ export class ChatRequestHandler {
     rawMessages: OpenAIMessage[],
     missionContext: MissionContext | undefined,
     userPrompt: string,
-    log: (message: string) => void
+    log: (message: string) => void,
+    phasePersona?: string
   ): OpenAIMessage[] {
     const sanitized = sanitizeMessages(rawMessages, log);
 
@@ -306,7 +337,12 @@ export class ChatRequestHandler {
 
     // The immutable persona core rides on every request, mission
     // context or not — buildSystemMessage always returns a message.
-    const systemMessage = buildSystemMessage(missionContext, { userPrompt });
+    // The active-phase block is appended so the model actually behaves
+    // as Vampire or Zombie instead of reading one static persona.
+    const systemMessage = buildSystemMessage(missionContext, {
+      userPrompt,
+      persona: phasePersona,
+    });
     return [systemMessage, ...validated];
   }
 
@@ -318,11 +354,6 @@ export class ChatRequestHandler {
     token: vscode.CancellationToken
   ): Promise<void> {
     const { log, catalog } = this.deps;
-    // Once per request: which phase gates this request's tools, and
-    // exactly which persona core the model received (version + hash).
-    log(
-      `[agent-phase] phase=${getAgentPhase()} persona-core v${PERSONA_CORE_VERSION} sha256:${personaCoreHash()}`
-    );
     log(`Sending chat request to model: ${model.id}`);
     log(
       `Tool mode: ${describeToolMode(options.toolMode)}, Tools: ${options.tools?.length ?? 0}`
@@ -337,10 +368,55 @@ export class ChatRequestHandler {
     // only lines relevant to the latest user prompt.
     const missionContext = this.deps.getMissionContext?.();
     const userPrompt = extractUserPrompt(messages);
+    // One phase per request: in auto mode the user's prompt decides
+    // plan (read-only) vs build (write/shell); a phase pinned with the
+    // 'Set Agent Phase' command wins. The same value gates the offered
+    // catalog (buildToolsConfig) and every tool dispatch
+    // (responseStreamer) for this request, so the two cannot disagree.
+    const effectivePhase = resolveRequestPhase(userPrompt, {
+      autoEnabled: config.autoAgentPhase,
+    });
+    // Workspace roots for the extension-owned tools. Only real file
+    // folders are usable; an empty list makes builtin execution return a
+    // clear error instead of touching an arbitrary directory.
+    const workspaceRoots = (vscode.workspace.workspaceFolders ?? [])
+      .filter((folder) => folder.uri.scheme === 'file')
+      .map((folder) => folder.uri.fsPath);
+    // The workspace copy of .zombiecoder/agent/<phase>.md is applied as
+    // part of the phase persona, so those agent definitions are real
+    // instead of inert files.
+    const phasePersona = resolvePhasePersona(effectivePhase, {
+      workspacePersona: readWorkspacePhasePersona(workspaceRoots, effectivePhase, log),
+    });
+    // Make the switch visible: one short note when the effective phase
+    // changes, never on every turn.
+    if (this.lastReportedPhase !== effectivePhase) {
+      this.lastReportedPhase = effectivePhase;
+      progress.report(
+        new vscode.LanguageModelTextPart(
+          effectivePhase === 'build'
+            ? '\n[ZombieCoder] Zombie phase — build tools enabled.\n'
+            : '\n[ZombieCoder] Vampire phase — read-only tools.\n'
+        )
+      );
+    }
+    // Once per request: which phase gates this request's tools, and
+    // exactly which persona core the model received (version + hash).
+    log(
+      `[agent-phase] mode=${getAgentMode()} phase=${effectivePhase} ` +
+      `auto=${config.autoAgentPhase} ` +
+      `persona-core v${PERSONA_CORE_VERSION} sha256:${personaCoreHash()}`
+    );
     const rawMessages = convertAllMessages(messages, config.enableImageInput, log);
     log(`Converted to ${rawMessages.length} raw OpenAI messages (before sanitizer)`);
     this.logMessageStructure(rawMessages, 'rawMessages', config.verboseLogging);
-    const openAIMessages = this.buildFinalMessages(rawMessages, missionContext, userPrompt, log);
+    const openAIMessages = this.buildFinalMessages(
+      rawMessages,
+      missionContext,
+      userPrompt,
+      log,
+      phasePersona
+    );
     const requestMessages = selectCurrentTurnMessages(openAIMessages);
     log(`Final: ${openAIMessages.length} OpenAI messages (after sanitizer + system msg)`);
     log(`Request history window: ${requestMessages.length}/${openAIMessages.length} messages (last 2 turns)`);
@@ -397,7 +473,13 @@ export class ChatRequestHandler {
     // The whole budget → request → stream pipeline, resolved against the
     // model's current context size, so a corrected context can re-run it.
     const attempt = async (): Promise<void> => {
-      const { tools: filteredTools, schemas: toolSchemas } = this.buildToolsConfig(config, options, toolsEnabled, userPrompt);
+      const { tools: filteredTools, schemas: toolSchemas } = this.buildToolsConfig(
+        config,
+        options,
+        toolsEnabled,
+        userPrompt,
+        effectivePhase
+      );
       const toolsSerializedLength = filteredTools ? JSON.stringify(filteredTools).length : 0;
       const modelMaxContext = catalog.resolveModelMaxContext(model);
       const maxInputTokens = calculateMaxInputTokens({
@@ -489,29 +571,16 @@ export class ChatRequestHandler {
         pickNumber(discovered?.temperature) ??
         (hasTools ? config.agentTemperature : DEFAULT_TEMPERATURE);
 
-      const requestOptions = buildChatRequest({
-        model: model.id,
-        messages: finalMessages,
-        maxTokens: safeMaxOutputTokens,
-        temperature,
-        tools: filteredTools,
-        toolChoice: hasTools ? this.mapToolChoice(options.toolMode) : undefined,
-        parallelToolCalls: hasTools ? config.parallelToolCalling : undefined,
-        extraOptions: {
-          ...discoveredSamplerOptions(discovered),
-          ...config.extraModelOptions,
-          ...perModel,
-          ...options.modelOptions,
-        },
-      });
-
-      if (hasTools) {
-        log(
-          `Sending ${filteredTools.length} tools to model (parallel: ${config.parallelToolCalling})`
-        );
-      }
-
-      this.logRequest(config, requestOptions);
+      // Extension-owned tools are executed here, not by the host: a tool
+      // call whose name is one of the builtins we offered is captured,
+      // run with Node's fs/child_process, and its result is appended to
+      // the conversation for the next round. Host tools still flow
+      // through LanguageModelToolCallParts exactly as before.
+      const offeredBuiltins = new Set(
+        (filteredTools ?? [])
+          .map((tool) => tool.function.name)
+          .filter((name) => isBuiltinTool(name))
+      );
 
       // When ZombieCoder context is active, wrap the stream reporter in
       // the evidence gate. This is log-only: text, thinking, and tool
@@ -525,42 +594,175 @@ export class ChatRequestHandler {
       const gatedReporter = gate
         ? new GatedStreamReporter(innerReporter, gate, log)
         : undefined;
-      const reporter: StreamReporter = gatedReporter ?? innerReporter;
+      const baseReporter: StreamReporter = gatedReporter ?? innerReporter;
 
-      const chunks = this.deps.client.streamChatCompletion(requestOptions, token);
-      const stats = await streamResponse({
-        chunks: chunks as AsyncIterable<StreamChunk>,
-        reporter,
-        isCancelled: () => token.isCancellationRequested,
-        resolveToolCallArgs: (toolCall) => this.resolveToolCallArgs(toolCall, toolSchemas),
-        textToolCallDetection: this.deps.getConfig().enableTextToolCallDetection,
-        // Phase gate at dispatch: even a tool the model invents (not
-        // in the offered catalog) is blocked here in plan phase.
-        agentPhase: getAgentPhase(),
-        onToolDenied: (toolName, phase) =>
-          log(`[agent-phase] Tool "${toolName}" blocked in ${phase} phase; not dispatched`),
-      });
+      // Conversation additions produced by executed builtin calls.
+      const builtinMessages: OpenAIMessage[] = [];
+      const executedCallKeys = new Set<string>();
+      const toolAbort = new AbortController();
+      const cancelListener = token.onCancellationRequested(() => toolAbort.abort());
+      let hostCallReported = false;
+
+      try {
+        for (let round = 0; round <= MAX_INTERNAL_TOOL_ROUNDS; round++) {
+          const conversation = builtinMessages.length > 0
+            ? [...finalMessages, ...builtinMessages]
+            : finalMessages;
+
+          const requestOptions = buildChatRequest({
+            model: model.id,
+            messages: conversation,
+            maxTokens: safeMaxOutputTokens,
+            temperature,
+            tools: filteredTools,
+            toolChoice: hasTools ? this.mapToolChoice(options.toolMode) : undefined,
+            parallelToolCalls: hasTools ? config.parallelToolCalling : undefined,
+            extraOptions: {
+              ...discoveredSamplerOptions(discovered),
+              ...config.extraModelOptions,
+              ...perModel,
+              ...options.modelOptions,
+            },
+          });
+
+          if (round === 0) {
+            if (hasTools) {
+              log(
+                `Sending ${filteredTools.length} tools to model (parallel: ${config.parallelToolCalling})`
+              );
+            }
+            this.logRequest(config, requestOptions);
+          } else {
+            log(
+              `[builtin-tools] round ${round + 1}: replaying with ${builtinMessages.length} extra message(s)`
+            );
+          }
+
+          const internalCalls: InternalToolCall[] = [];
+          hostCallReported = false;
+          // Capture builtin calls before they reach the host reporter; any
+          // other tool call is a host tool and is reported unchanged.
+          const captureReporter: StreamReporter = {
+            reportText: (text) => baseReporter.reportText(text),
+            reportThinking: (text) => baseReporter.reportThinking(text),
+            reportThinkingDone: () => baseReporter.reportThinkingDone(),
+            reportUsage: (usage) => baseReporter.reportUsage(usage),
+            reportToolCall: (id, name, args) => {
+              if (offeredBuiltins.has(name)) {
+                internalCalls.push({ id, name, args });
+                return;
+              }
+              hostCallReported = true;
+              baseReporter.reportToolCall(id, name, args);
+            },
+          };
+
+          const chunks = this.deps.client.streamChatCompletion(requestOptions, token);
+          const stats = await streamResponse({
+            chunks: chunks as AsyncIterable<StreamChunk>,
+            reporter: captureReporter,
+            isCancelled: () => token.isCancellationRequested,
+            resolveToolCallArgs: (toolCall) => this.resolveToolCallArgs(toolCall, toolSchemas),
+            textToolCallDetection: config.enableTextToolCallDetection,
+            // Phase gate at dispatch: even a tool the model invents (not
+            // in the offered catalog) is blocked in plan phase. The phase is
+            // the same one resolved for this request above, so the catalog
+            // and the dispatch gate can never disagree.
+            agentPhase: effectivePhase,
+            onToolDenied: (toolName, phase) =>
+              log(`[agent-phase] Tool "${toolName}" blocked in ${phase} phase; not dispatched`),
+          });
+
+          log(
+            `Completed round ${round + 1}: ${stats.totalContentLength} chars, ` +
+            `${stats.totalTextParts} text parts, ${stats.totalToolCalls} tool calls`
+          );
+
+          if (internalCalls.length === 0) {
+            if (round === 0 && isEmptyStreamResult(stats)) {
+              const toolCount = filteredTools?.length ?? 0;
+              if (toolCount > 0 && !retriedWithoutTools && !partsReported) {
+                retriedWithoutTools = true;
+                toolsEnabled = false;
+                log(
+                  'WARNING: Empty response with tool calling enabled — retrying once WITHOUT tools so the model can still answer.'
+                );
+                await attempt();
+                return;
+              }
+              this.handleEmptyResponse(model, inputText, requestMessages.length, toolCount, trackingProgress);
+            }
+            break;
+          }
+
+          if (token.isCancellationRequested) {
+            break;
+          }
+
+          // Record the assistant's tool calls, then the results, so the
+          // next round sees a well-formed tool conversation.
+          const callList = internalCalls.map((call, index) => ({
+            id: call.id || `zc_${round}_${index}`,
+            type: 'function',
+            function: {
+              name: call.name,
+              arguments: JSON.stringify(call.args),
+            },
+          }));
+          builtinMessages.push({ role: 'assistant', content: '', tool_calls: callList });
+
+          for (const call of internalCalls) {
+            const callKey = `${call.name}\u0000${JSON.stringify(call.args)}`;
+            if (executedCallKeys.has(callKey)) {
+              builtinMessages.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                content: 'Skipped: this exact call already ran in this request. Use the earlier result.',
+              });
+              continue;
+            }
+            executedCallKeys.add(callKey);
+
+            baseReporter.reportText(
+              `\n[ZombieCoder] ${call.name}: ${summarizeBuiltinCall(call.name, call.args)}\n`
+            );
+            const result = await executeBuiltinTool(call.name, call.args, {
+              roots: workspaceRoots,
+              signal: toolAbort.signal,
+            });
+            log(
+              `[builtin-tools] ${call.name} -> ${result.ok ? 'ok' : 'error'} ` +
+              `(${result.content.length} chars)`
+            );
+            baseReporter.reportText(
+              result.ok ? '  ok\n' : `  ${firstLine(result.content)}\n`
+            );
+            builtinMessages.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              content: result.content,
+            });
+          }
+
+          if (hostCallReported) {
+            // The host will execute its own tool and send a follow-up
+            // request, which re-plans from the returned result.
+            log('[builtin-tools] host tool call reported; stopping the internal loop.');
+            break;
+          }
+
+          if (round === MAX_INTERNAL_TOOL_ROUNDS) {
+            baseReporter.reportText(
+              '\n[ZombieCoder] internal tool round limit reached; answering with the results so far.\n'
+            );
+          }
+        }
+      } finally {
+        cancelListener.dispose();
+      }
 
       // Evidence checks are advisory and never delay or replace response text.
       gatedReporter?.flush();
-
-      log(
-        `Completed chat request, received ${stats.totalContentLength} chars, ${stats.totalTextParts} text parts, ${stats.totalToolCalls} tool calls`
-      );
-
-      if (isEmptyStreamResult(stats)) {
-        const toolCount = filteredTools?.length ?? 0;
-        if (toolCount > 0 && !retriedWithoutTools && !partsReported) {
-          retriedWithoutTools = true;
-          toolsEnabled = false;
-          log(
-            'WARNING: Empty response with tool calling enabled — retrying once WITHOUT tools so the model can still answer.'
-          );
-          await attempt();
-          return;
-        }
-        this.handleEmptyResponse(model, inputText, requestMessages.length, toolCount, trackingProgress);
-      }
     };
 
     try {
@@ -635,13 +837,16 @@ export class ChatRequestHandler {
    *      editing/search/terminal tools fill the rest,
    *   4. cap at MAX_TOOLS_PER_REQUEST (still far below the raw catalog).
    *
-   * Sending 71 tools makes several small/quantized servers return an EMPTY
-   * response ("Tools provided: 71, Estimated input tokens: 50471"). Fewer,
-   * relevant tools keep the model responsive without losing capabilities.
+   * Plan phase (Vampire) gets that capped list. Build phase (Zombie) skips
+   * the cap and gets the whole deduplicated, phase-allowed catalog — all
+   * tool access is the point of build. Sending every tool can make some
+   * small/quantized servers return an EMPTY response, so the caller still
+   * has the existing empty-response retry.
    */
   private selectTools(
     tools: readonly vscode.LanguageModelChatTool[],
-    userPrompt: string
+    userPrompt: string,
+    phase: AgentPhase
   ): vscode.LanguageModelChatTool[] {
     // 1) Deduplicate by name (keep the first occurrence).
     const seen = new Set<string>();
@@ -659,17 +864,19 @@ export class ChatRequestHandler {
     // so a Bengali prompt yields relevance tokens too).
     const tokens = tokenizeToolSelectionPrompt(userPrompt);
 
-    // 3) Score-first with reserved slots, then core fill, capped.
-    // (Ranking lives in chat/toolSelection so it is unit-testable.)
+    // 3) Score-first with reserved slots, then core fill, capped in plan;
+    // full catalog in build. (Both live in chat/toolSelection so they are
+    // unit-testable.)
     const cap = Math.max(
       MIN_TOOLS_PER_REQUEST,
       Math.min(MAX_TOOLS_PER_REQUEST, unique.length)
     );
-    return selectToolsByScore(
+    return selectToolsForPhase(
       unique,
       tokens,
       (tool) => CORE_TOOL_PATTERNS.some((p) => p.test(tool.name)),
-      cap
+      cap,
+      phase
     );
   }
 
@@ -677,45 +884,74 @@ export class ChatRequestHandler {
     config: GatewayConfig,
     options: vscode.ProvideLanguageModelChatResponseOptions,
     toolsEnabledOverride = true,
-    userPrompt = ''
+    userPrompt = '',
+    phase: AgentPhase = getAgentPhase()
   ): {
     tools: OpenAIToolDefinition[] | undefined;
     schemas: Map<string, Record<string, unknown> | undefined>;
   } {
     const schemas = new Map<string, Record<string, unknown> | undefined>();
+    const hostTools = options.tools ?? [];
+    // Extension-owned tools, offered next to the host catalog so a chat
+    // mode that provides no write/terminal tool still lets build work.
+    // The same phase allowlist applies (plan gets read/list/grep only).
+    // Log why they are missing, so a real session can prove the cause
+    // instead of guessing at an empty tool list.
+    if (!this.builtinToolsAvailable(config)) {
+      const reasons: string[] = [];
+      if (!config.enableBuiltinTools) {
+        reasons.push('enableBuiltinTools=false');
+      }
+      if (!vscode.workspace.isTrusted) {
+        reasons.push('workspace not trusted');
+      }
+      if (!(vscode.workspace.workspaceFolders ?? []).some((folder) => folder.uri.scheme === 'file')) {
+        reasons.push('no file workspace folder');
+      }
+      this.deps.log(
+        `[builtin-tools] extension tools OFF: ${reasons.join('; ') || 'unavailable'}`
+      );
+    }
+    const builtinTools = this.builtinToolsAvailable(config) ? builtinToolDefinitions(phase) : [];
+    for (const definition of builtinTools) {
+      schemas.set(
+        definition.function.name,
+        definition.function.parameters as Record<string, unknown> | undefined
+      );
+    }
     if (
       !toolsEnabledOverride ||
       !config.enableToolCalling ||
-      !options.tools ||
-      options.tools.length === 0
+      (hostTools.length === 0 && builtinTools.length === 0)
     ) {
       return { tools: undefined, schemas };
     }
 
     // Phase allowlist, applied to the catalog before relevance
-    // selection: in plan phase (Vampire, the default) write/shell/
-    // unknown tools are not even offered to the model. This binds
-    // every tool VS Code hands this provider in options.tools —
+    // selection: in plan phase (Vampire) write/shell/unknown tools are
+    // not even offered to the model, and in build phase (Zombie)
+    // everything except the always-denied catastrophic set is offered.
+    // This binds every tool VS Code hands this provider in options.tools —
     // Copilot built-ins and MCP tools alike — because this extension
     // controls both the tool definitions sent to the backend and the
     // LanguageModelToolCallParts reported back (gated again in
     // responseStreamer). Limit, stated plainly: tools invoked through
     // a different provider/model or another MCP client never pass
     // through here and cannot be bound by this extension.
-    const phase = getAgentPhase();
-    const phaseAllowed = options.tools.filter((tool) => isToolAllowed(phase, tool.name));
-    if (phaseAllowed.length < options.tools.length) {
+    const phaseAllowed = hostTools.filter((tool) => isToolAllowed(phase, tool.name));
+    if (phaseAllowed.length < hostTools.length) {
       this.deps.log(
-        `[agent-phase] ${phase} phase: withheld ${options.tools.length - phaseAllowed.length} ` +
-        `of ${options.tools.length} tools from the model (allowlist)`
+        `[agent-phase] ${phase} phase: withheld ${hostTools.length - phaseAllowed.length} ` +
+        `of ${hostTools.length} host tools from the model (allowlist)`
       );
     }
-    if (phaseAllowed.length === 0) {
+    if (phaseAllowed.length === 0 && builtinTools.length === 0) {
       return { tools: undefined, schemas };
     }
 
-    // Optimized tool selection: relevance-scored, deduplicated, capped.
-    const selected = this.selectTools(phaseAllowed, userPrompt);
+    // Optimized tool selection: relevance-scored, deduplicated, capped in
+    // plan; the full allowlisted catalog in build (all tool access).
+    const selected = this.selectTools(phaseAllowed, userPrompt, phase);
     if (selected.length < phaseAllowed.length) {
       this.deps.log(
         `Optimized tool selection: ${phaseAllowed.length} → ${selected.length} tools ` +
@@ -752,7 +988,24 @@ export class ChatRequestHandler {
       };
     });
 
+    // Builtins are never relevance-capped: they are the fallback that makes
+    // build work when the host catalog has nothing useful.
+    for (const definition of builtinTools) {
+      this.deps.log(`Tool: ${definition.function.name} (extension-provided)`);
+      tools.push(definition);
+    }
+
     return { tools, schemas };
+  }
+
+  /** Extension tools need a trusted workspace with a real folder. */
+  private builtinToolsAvailable(config: GatewayConfig): boolean {
+    if (!config.enableBuiltinTools || !vscode.workspace.isTrusted) {
+      return false;
+    }
+    return (vscode.workspace.workspaceFolders ?? []).some(
+      (folder) => folder.uri.scheme === 'file'
+    );
   }
 
   /**

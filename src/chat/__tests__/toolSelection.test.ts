@@ -4,6 +4,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   selectToolsByScore,
+  selectToolsForPhase,
   shouldDisableToolsForModel,
   tokenizeToolSelectionPrompt,
 } from '../toolSelection';
@@ -107,5 +108,33 @@ describe('Bengali keyword map + score-first selection (Phase 5, NOT RUN)', () =>
       1
     );
     assert.deepEqual(selected.map((t) => t.name), ['a_read']);
+  });
+});
+
+describe('selectToolsForPhase — build offers the full catalog', () => {
+  const tools = Array.from({ length: 30 }, (_, i) => ({
+    name: `tool_${i}`,
+    description: 'workspace helper',
+  }));
+  const isCore = (t: { name: string }): boolean => t.name === 'tool_0';
+
+  test('build returns every allowed tool, in catalog order, ignoring the cap', () => {
+    const selected = selectToolsForPhase(tools, new Set(), isCore, 12, 'build');
+    assert.equal(selected.length, tools.length);
+    assert.deepEqual(
+      selected.map((t) => t.name),
+      tools.map((t) => t.name)
+    );
+  });
+
+  test('plan still applies the relevance cap', () => {
+    const selected = selectToolsForPhase(
+      tools,
+      new Set(['workspace']),
+      isCore,
+      12,
+      'plan'
+    );
+    assert.equal(selected.length, 12);
   });
 });

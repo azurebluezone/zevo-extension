@@ -1,7 +1,7 @@
 # Current project status
 
-- **Status date:** 2026-12-09
-- **Extension version:** 2.0.0
+- **Status date:** 2026-12-10
+- **Extension version:** 2.0.2
 - **Branch:** `main`
 - **Remote:** `https://github.com/azurebluezone/zevo-extension.git`
 
@@ -13,14 +13,16 @@
 - Model/chat and optional MCP requests use only the configured server. MCP uses that server's `/mcp` endpoint. The extension does not register workspace paths, send custom `workspace`/`session_id` chat fields, or offer a separate working-directory picker.
 - Workspace context is managed locally and bounded in the system message. Workspace folder names are shared instead of absolute paths, and absolute roots are redacted from generated SSOT/syllabus/memory context before transmission.
 - Evidence checks are advisory and log-only: they do not buffer, delay, replace, withhold, or suppress responses. Normal request timeouts, cancellation, and legitimate debounces remain enabled.
+- Agent phase is automatic per request (2.0.2): a prompt that asks for a change runs in build (Zombie, write/shell tools and the full phase-allowed catalog); a read-only question runs in plan (Vampire, read/search tools). `autoAgentPhase` (default `true`) controls it, and the Set Agent Phase command can pin Auto, Vampire, or Zombie.
+- The extension provides its own tools and executes them inside the provider: `zc_read_files` (batched, line-numbered), `zc_list_dir`, `zc_grep` (workspace regex, skips VCS/dependency/build dirs), `zc_write_file`, `zc_apply_patch` (exact `oldText`/`newText`) and `zc_run_shell` (workspace-confined, timeout and output caps). They are offered by phase (plan gets read/list/grep only) and do not depend on the host catalog containing write or terminal tools. `enableBuiltinTools` (default `true`, trusted workspace required) controls them.
 
 ## Latest local verification
 
-- `npm test`: **633 passed, 0 failed (128 suites)**.
+- `npm test`: **664 passed, 0 failed (138 suites)**.
 - `npm run test-compile`: passed.
 - `npm run lint -- --max-warnings 0`: passed (0 errors, 0 warnings).
 - `npm run esbuild`: passed.
-- `npm run package`: passed; produced `zombiecoder-mission-barisal-2.0.0.vsix` (87 files, about 268 KB).
+- `npm run package`: passed; produced `zombiecoder-mission-barisal-2.0.2.vsix` (about 92 files, 300 KB) containing the builtin tools and the auto phase switch.
 - `git diff --check` and JSON parsing for `package.json` / `package-lock.json`: passed.
 - `assets/icon-128.png`: verified as a 128×128 RGBA PNG.
 

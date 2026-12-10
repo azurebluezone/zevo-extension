@@ -1,30 +1,35 @@
 /**
  * agentPhase — module state for the current agent phase.
  *
- * Default is 'plan' (Vampire: read/grep only). Every activation and
- * every new chat request therefore starts in plan unless the user has
- * explicitly entered build (Zombie) via the 'ZombieCoder: Set Agent
- * Phase' command — build is never entered by the model, by a setting,
- * or by workspace content.
+ * Default mode is 'auto' (the user's request): a prompt that asks for a
+ * change resolves to build (Zombie, write/shell allowed); a prompt that
+ * only asks to explain, inspect or report resolves to plan (Vampire,
+ * read-only). Classification is deterministic and lives in
+ * agent/autoPhase.ts, so the offered tool catalog and the dispatch gate
+ * are always resolved from the same prompt by the same rule.
  *
- * Explicit build entry persists across the tool-loop requests of one
- * build session (Copilot sends a follow-up request after each tool
- * result; resetting per request would make build unusable), but it
- * expires BUILD_PHASE_TTL_MS after entry unless re-entered. Expiry
- * falls back to plan — the safe direction — so a forgotten build
- * phase cannot stay armed indefinitely. Switching back to plan is
- * always immediate.
+ * The 'ZombieCoder: Set Agent Phase' command can pin a phase:
+ *   auto  — per-request classification (default)
+ *   plan  — force Vampire until changed
+ *   build — force Zombie for BUILD_PHASE_TTL_MS, then back to auto
+ * Pinning is user-only state: the model cannot set it, and no setting or
+ * workspace file can (the zombieCoder.autoAgentPhase setting can disable
+ * auto classification, which falls back to the safe plan phase).
  *
  * Pure module: no vscode import. The optional log hook lets the
  * extension wire phase changes into its output channel.
  */
 
 import { AgentPhase } from './toolPolicy';
+import { classifyPromptPhase } from './autoPhase';
 
-/** How long an explicit build entry stays armed before expiring to plan. */
+/** How long a pinned build phase stays armed before returning to auto. */
 export const BUILD_PHASE_TTL_MS = 30 * 60 * 1000;
 
-let currentPhase: AgentPhase = 'plan';
+/** Phase selection mode: automatic per request, or pinned by the user. */
+export type AgentMode = 'auto' | AgentPhase;
+
+let mode: AgentMode = 'auto';
 let buildEnteredAtMs: number | undefined;
 let logHook: ((message: string) => void) | undefined;
 
@@ -36,41 +41,91 @@ export function setAgentPhaseLogHook(
 }
 
 /**
- * Current phase. An expired build entry reports (and becomes) 'plan'.
+ * Current mode. An expired pinned build drops back to 'auto'.
  * `nowMs` is injectable for tests; production callers omit it.
  */
-export function getAgentPhase(nowMs: number = Date.now()): AgentPhase {
+export function getAgentMode(nowMs: number = Date.now()): AgentMode {
   if (
-    currentPhase === 'build' &&
+    mode === 'build' &&
     buildEnteredAtMs !== undefined &&
     nowMs - buildEnteredAtMs > BUILD_PHASE_TTL_MS
   ) {
-    currentPhase = 'plan';
+    mode = 'auto';
     buildEnteredAtMs = undefined;
     logHook?.(
-      '[agent-phase] build phase expired (30 min since explicit entry); back to plan (Vampire, read-only)'
+      '[agent-phase] pinned build expired (30 min); back to auto ' +
+      '(prompt decides plan/build per request)'
     );
   }
-  return currentPhase;
+  return mode;
 }
 
 /**
- * Enter a phase explicitly. Entering build (re)arms the expiry clock;
- * entering plan disarms immediately. This is the ONLY way build is
- * entered — call it from user-facing commands, never from model output.
+ * Baseline phase, for callers that have no prompt in hand.
+ * 'auto' reports plan (the safe baseline); use resolveRequestPhase when
+ * the user's message is available.
+ */
+export function getAgentPhase(nowMs: number = Date.now()): AgentPhase {
+  return getAgentMode(nowMs) === 'build' ? 'build' : 'plan';
+}
+
+/**
+ * Phase for one chat request.
+ *
+ * A pinned plan/build wins. In auto mode the user's prompt decides,
+ * unless auto classification is disabled by the setting, which keeps the
+ * safe read-only plan phase.
+ *
+ * `autoEnabled` comes from zombieCoder.autoAgentPhase (default true).
+ */
+export function resolveRequestPhase(
+  prompt: string,
+  options: { autoEnabled?: boolean; nowMs?: number } = {}
+): AgentPhase {
+  const currentMode = getAgentMode(options.nowMs);
+  if (currentMode !== 'auto') {
+    return currentMode;
+  }
+  if (options.autoEnabled === false) {
+    return 'plan';
+  }
+  return classifyPromptPhase(prompt);
+}
+
+/**
+ * Pin a phase explicitly. This is the ONLY way a phase is forced — call
+ * it from user-facing commands, never from model output. Pinning build
+ * (re)arms the expiry clock; pinning plan holds until changed.
  */
 export function setAgentPhase(phase: AgentPhase, nowMs: number = Date.now()): void {
-  currentPhase = phase;
+  mode = phase;
   buildEnteredAtMs = phase === 'build' ? nowMs : undefined;
   logHook?.(
     phase === 'build'
-      ? '[agent-phase] entered build (Zombie): write/shell tools allowed for 30 min'
-      : '[agent-phase] entered plan (Vampire): read/search/grep tools only'
+      ? '[agent-phase] pinned build (Zombie): write/shell tools allowed for 30 min'
+      : '[agent-phase] pinned plan (Vampire): read/search/grep tools only'
   );
 }
 
-/** Reset to the default plan phase (activation, tests, deactivation). */
+/**
+ * Set the mode: 'auto' for per-request classification, or a pinned
+ * phase. Same user-only contract as setAgentPhase.
+ */
+export function setAgentMode(next: AgentMode, nowMs: number = Date.now()): void {
+  if (next === 'auto') {
+    mode = 'auto';
+    buildEnteredAtMs = undefined;
+    logHook?.(
+      '[agent-phase] auto mode: action requests enter build (Zombie), ' +
+      'read-only questions stay plan (Vampire)'
+    );
+    return;
+  }
+  setAgentPhase(next, nowMs);
+}
+
+/** Reset to the default auto mode (activation, tests, deactivation). */
 export function resetAgentPhase(): void {
-  currentPhase = 'plan';
+  mode = 'auto';
   buildEnteredAtMs = undefined;
 }

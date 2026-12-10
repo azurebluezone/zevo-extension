@@ -2,7 +2,7 @@
 
 ZombieCoder is a Visual Studio Code language-model provider that connects Copilot Chat to the user's configured OpenAI-compatible inference backend. Mission Barisal can be used as that backend, but it is not the product identity.
 
-![Version](https://img.shields.io/badge/version-2.0.0-4f46e5)
+![Version](https://img.shields.io/badge/version-2.0.2-4f46e5)
 ![VS Code](https://img.shields.io/badge/VS%20Code-1.120%2B-2563eb)
 
 ## Features
@@ -67,6 +67,6 @@ See `docs/development/build.md` and `docs/development/testing.md`.
 ## Project metadata
 
 - Publisher: `zombiecoder`
-- Version: `2.0.0`
+- Version: `2.0.2`
 - License: Proprietary — Local Freedom Protocol (see the `LICENSE` file).
 - Maintainer: Sahon Srabon, Developer Zone.

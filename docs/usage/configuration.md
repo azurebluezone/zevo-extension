@@ -21,6 +21,8 @@ No default server, alternate URL, local socket probe, or Ollama fallback is used
 | `modelContextWindows` | `{}` | Per-model context-window overrides; supports `*` wildcard matching. |
 | `enableImageInput` | `true` | Forward image parts for supported models. |
 | `enableToolCalling` | `true` | Allow Copilot tools for compatible models. |
+| `autoAgentPhase` | `true` | Switch Vampire (read-only plan) and Zombie (build) automatically per request. A prompt that asks for a change runs in build with the full tool catalog; a read-only question runs in plan with read/search tools. Disable to keep every request in plan unless a phase is pinned. |
+| `enableBuiltinTools` | `true` | Offer the extension's own tools (batch read, list, grep, write, patch, run shell) and execute them inside the extension, so build work does not depend on the host offering write or terminal tools. Requires a trusted workspace; plan phase never gets write, patch or shell. |
 | `parallelToolCalling` | `true` | Allow multiple tool calls in parallel. |
 | `agentTemperature` | `0` | Sampling temperature for tool-calling requests when no request-specific value is provided. |
 | `extraModelOptions` | `{}` | Parameters merged into each chat-completion request. |

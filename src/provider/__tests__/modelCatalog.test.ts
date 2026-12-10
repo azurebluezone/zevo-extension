@@ -24,6 +24,8 @@ function fakeConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfig {
     defaultMaxOutputTokens: 4096,
     enableImageInput: true,
     enableToolCalling: true,
+    autoAgentPhase: true,
+    enableBuiltinTools: true,
     parallelToolCalling: true,
     agentTemperature: 0,
     verboseLogging: false,

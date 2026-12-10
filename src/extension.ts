@@ -4,12 +4,12 @@ import { GatewayInlineCompletionProvider } from './completions/inlineCompletionP
 import { StatusBarManager } from './status/statusBarManager';
 import { registerCommands } from './commands';
 import {
-  getAgentPhase,
+  AgentMode,
+  getAgentMode,
   resetAgentPhase,
-  setAgentPhase,
+  setAgentMode,
   setAgentPhaseLogHook,
 } from './agent/agentPhase';
-import { AgentPhase } from './agent/toolPolicy';
 import { PERSONA_CORE_VERSION, personaCoreHash } from './agent/personaCore';
 import { ensureAgentFiles } from './agent/agentFiles';
 import {
@@ -28,10 +28,11 @@ import { redactUrlsInText } from './provider/configValidation';
  * the secret load and is sent unauthenticated.
  */
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
-  // Agent phase starts in plan (Vampire, read-only) on every
-  // activation; build (Zombie) is entered only via the explicit
-  // command below and expires after 30 minutes. Persona core identity
-  // is logged once here and once per chat request.
+  // Agent phase starts in auto mode on every activation: the user's
+  // prompt decides Vampire (read-only plan) vs Zombie (build) per
+  // request. The command below can pin a phase; pinned build expires
+  // after 30 minutes. Persona core identity is logged once here and
+  // once per chat request.
   resetAgentPhase();
   // One output channel for activation + provider logs (the provider takes
   // ownership and registers it for disposal). No console.* anywhere: the
@@ -203,24 +204,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     (message) => log(`ZombieCoder: ${message}`)
   );
 
-  // Explicit phase switch — the only door into build (Zombie). The
+  // Phase selection — auto is the default; pinning is user-only. The
   // model cannot call this; it is a user command with a quick pick.
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'zombiecoder.mission-barisal.setAgentPhase',
       async () => {
-        const current = getAgentPhase();
+        const current = getAgentMode();
         const pick = await vscode.window.showQuickPick(
           [
             {
+              label: 'Auto — per request (default)',
+              description: 'Change requests run Zombie (build, all tools); read-only questions run Vampire (plan)',
+              mode: 'auto' as AgentMode,
+            },
+            {
               label: 'Vampire — Plan (read-only)',
-              description: 'Read/search/grep tools only; no writes, no shell',
-              phase: 'plan' as AgentPhase,
+              description: 'Pin read/search/grep tools only; no writes, no shell',
+              mode: 'plan' as AgentMode,
             },
             {
               label: 'Zombie — Build',
-              description: 'Write/shell tools allowed for 30 minutes, then back to plan',
-              phase: 'build' as AgentPhase,
+              description: 'Pin write/shell tools and the full tool catalog for 30 minutes, then back to auto',
+              mode: 'build' as AgentMode,
             },
           ],
           {
@@ -231,11 +237,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         if (!pick) {
           return;
         }
-        setAgentPhase(pick.phase);
+        setAgentMode(pick.mode);
+        // Auto without the setting enabled would silently stay plan, so
+        // choosing Auto here also turns the setting back on.
+        if (pick.mode === 'auto') {
+          await vscode.workspace
+            .getConfiguration('zombiecoder.mission-barisal')
+            .update('autoAgentPhase', true, vscode.ConfigurationTarget.Global);
+        }
         void vscode.window.showInformationMessage(
-          pick.phase === 'build'
-            ? 'ZombieCoder: Build phase (Zombie) — write/shell tools allowed for 30 minutes.'
-            : 'ZombieCoder: Plan phase (Vampire) — read/search/grep tools only.'
+          pick.mode === 'auto'
+            ? 'ZombieCoder: Auto phase — change requests run Zombie (build, all tools), read-only questions run Vampire (plan).'
+            : pick.mode === 'build'
+              ? 'ZombieCoder: Build phase (Zombie) — write/shell tools and the full tool catalog for 30 minutes.'
+              : 'ZombieCoder: Plan phase (Vampire) — read/search/grep tools only.'
         );
       }
     )

@@ -12,6 +12,21 @@ export interface GatewayConfig {
   defaultMaxOutputTokens: number;
   enableImageInput: boolean;
   enableToolCalling: boolean;
+  /**
+   * Automatic Vampire/Zombie phase selection (default true): a prompt
+   * that asks for a change runs in build phase with the full tool catalog,
+   * a read-only question runs in plan phase. When false, every request
+   * stays in the safe plan phase unless the user pins a phase with the
+   * 'Set Agent Phase' command.
+   */
+  autoAgentPhase: boolean;
+  /**
+   * Extension-owned agent tools (read files, list, grep, write, patch,
+   * run shell) executed inside the provider rather than by the host. On by
+   * default; phase and workspace-trust checks still apply, and plan phase
+   * never gets write/patch/shell.
+   */
+  enableBuiltinTools: boolean;
   parallelToolCalling: boolean;
   agentTemperature: number;
   verboseLogging: boolean;

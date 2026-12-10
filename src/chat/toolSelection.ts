@@ -152,6 +152,28 @@ export function selectToolsByScore<T extends SelectableTool>(
 }
 
 /**
+ * Phase-aware tool selection.
+ *
+ * Build (Zombie) gets the whole phase-allowed catalog, in catalog order:
+ * the user asked for all tool access, so relevance pruning must not hide
+ * a tool the model needs. Plan (Vampire) keeps the score-first, capped
+ * selection — a read-only request only needs the read/search tools, and
+ * a smaller catalog keeps small local models responsive.
+ */
+export function selectToolsForPhase<T extends SelectableTool>(
+  tools: readonly T[],
+  tokens: ReadonlySet<string>,
+  isCore: (tool: T) => boolean,
+  cap: number,
+  phase: 'plan' | 'build'
+): T[] {
+  if (phase === 'build') {
+    return [...tools];
+  }
+  return selectToolsByScore(tools, tokens, isCore, cap);
+}
+
+/**
  * Whether tools must be withheld from this model for the request.
  *
  * A backend-discovered `toolsSupported` capability (e.g. Ollama

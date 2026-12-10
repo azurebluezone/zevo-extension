@@ -2,7 +2,7 @@
   "name": "zombiecoder-mission-barisal",
   "displayName": "ZombieCoder",
   "description": "Bring your configured OpenAI-compatible inference backend to VS Code Chat, with extension-managed project context, tool calling and advisory log-only response checks.",
-  "version": "2.0.0",
+  "version": "2.0.4",
   "author": "Sahon Srabon (Developer Zone)",
   "publisher": "zombiecoder",
   "repository": {
@@ -25,6 +25,7 @@
     "test-build": "rm -rf out-test && tsc -p tsconfig.test.json",
     "test": "npm run test-build && node --test \"out-test/**/*.test.js\"",
     "test-coverage": "npm run test-build && node --test --experimental-test-coverage \"out-test/**/*.test.js\"",
+    "verify:version": "node -e \"const v=require('./package.json').version; if(!/^[0-9]+\\.[0-9]+\\.[0-9]+$/.test(v)){process.exit(1)}; console.log('VERSION_PLAIN', v)\"",
     "deploy": "vsce publish --no-yarn",
     "package": "vsce package --no-yarn"
   },
@@ -70,6 +71,7 @@
       {
         "vendor": "zombiecoder-mission-barisal",
         "displayName": "ZombieCoder",
+        "managementCommand": "zombiecoder.mission-barisal.manage",
         "configuration": {
           "properties": {
             "apiKey": {
@@ -166,6 +168,18 @@
           "default": true,
           "description": "Enable tool calling capability for models",
           "order": 7
+        },
+        "zombiecoder.mission-barisal.autoAgentPhase": {
+          "type": "boolean",
+          "default": true,
+          "description": "Switch the Vampire (read-only plan) and Zombie (build) phases automatically from your request: a prompt that asks for a change runs in build with the full tool catalog, a read-only question runs in plan. Disable to keep every request in the read-only plan phase unless you pin a phase with the 'Set Agent Phase' command.",
+          "order": 70
+        },
+        "zombiecoder.mission-barisal.enableBuiltinTools": {
+          "type": "boolean",
+          "default": true,
+          "description": "Offer the extension's own agent tools (batch read, list, grep, write, patch, run shell) and execute them inside the extension, so build work does not depend on the host providing write or terminal tools. Requires a trusted workspace; plan phase never gets write, patch or shell.",
+          "order": 71
         },
         "zombiecoder.mission-barisal.parallelToolCalling": {
           "type": "boolean",

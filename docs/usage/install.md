@@ -2,7 +2,7 @@
 
 ## From a `.vsix` file (recommended for this release)
 
-1. Download the ZombieCoder `2.0.0` VSIX package.
+1. Download the ZombieCoder `2.0.2` VSIX package.
 2. Open VS Code.
 3. Open the Command Palette: `Ctrl+Shift+P` (Windows/Linux) or `Cmd+Shift+P` (macOS).
 4. Run **Extensions: Install from VSIX...**.
@@ -28,6 +28,19 @@
 2. Click the model selector at the bottom.
 3. Click **Manage Models...**.
 4. The **ZombieCoder** provider should appear in the list.
+
+### The model picker gear reports "Language model provider group ... not found"
+
+VS Code only offers the gear/group actions when it has a provider group
+stored in `chatLanguageModels.json`. ZombieCoder declares `managementCommand`
+in `contributes.languageModelChatProviders`, so the gear runs
+**ZombieCoder: Configure Server** directly and never performs the group
+lookup that produced:
+
+> Language model provider group ZombieCoder for vendor zombiecoder-mission-barisal not found.
+
+If the message still appears after updating, run **Developer: Reload Window**
+once so VS Code re-reads the extension manifest.
 
 ## Update
 

@@ -264,6 +264,8 @@ export class ConfigService {
       ),
       enableImageInput: config.get<boolean>('enableImageInput', true),
       enableToolCalling: config.get<boolean>('enableToolCalling', true),
+      autoAgentPhase: config.get<boolean>('autoAgentPhase', true),
+      enableBuiltinTools: config.get<boolean>('enableBuiltinTools', true),
       parallelToolCalling: config.get<boolean>('parallelToolCalling', true),
       agentTemperature: config.get<number>('agentTemperature', 0),
       verboseLogging: config.get<boolean>('verboseLogging', false),

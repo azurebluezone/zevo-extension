@@ -301,8 +301,8 @@ export async function streamResponse(params: StreamResponseParams): Promise<Stre
       reporter.reportText(
         `\n[ZombieCoder] Tool "${toolName}" blocked in ${phase} phase ` +
         (phase === 'plan'
-          ? '(Vampire, read-only). Switch to build (Zombie) via ' +
-            "'ZombieCoder: Set Agent Phase' to allow it.\n"
+          ? '(Vampire, read-only). Ask for the change directly to enter build (Zombie), ' +
+            "or pin a phase via 'ZombieCoder: Set Agent Phase'.\n"
           : '(always-denied operation; run it by hand if truly wanted).\n')
       );
     }

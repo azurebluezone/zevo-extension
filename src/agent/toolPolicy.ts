@@ -1,11 +1,12 @@
 /**
  * toolPolicy — code-enforced tool allowlist per agent phase.
  *
- * Sahon's binding rule: the investigation/plan phase (Vampire) is
- * read/grep only — no write, no shell — enforced by this allowlist in
- * code, not by asking the model nicely in a prompt. The build phase
- * (Zombie) is entered explicitly by the user (see agentPhase.ts and
- * the 'Set Agent Phase' command).
+ * The investigation/plan phase (Vampire) is read/grep only — no write,
+ * no shell — enforced by this allowlist in code, not by asking the model
+ * nicely in a prompt. The build phase (Zombie) allows the full tool
+ * catalog. The phase is chosen per request from the user's prompt
+ * (agent/autoPhase.ts) unless the user pins one with the 'Set Agent
+ * Phase' command (agent/agentPhase.ts).
  *
  * Matching is by name tokens, case-insensitive: the tool name is split
  * on non-alphanumerics and camelCase humps, so `read_file`,

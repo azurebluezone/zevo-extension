@@ -200,6 +200,8 @@ describe('streamChatCompletion reasoning field handling (issue #59)', () => {
     defaultMaxOutputTokens: 4096,
     enableImageInput: false,
     enableToolCalling: true,
+    autoAgentPhase: true,
+    enableBuiltinTools: true,
     parallelToolCalling: false,
     agentTemperature: 0,
     verboseLogging: false,
